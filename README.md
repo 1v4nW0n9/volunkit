@@ -65,7 +65,7 @@ npx playwright install chromium
 npm run test:ui
 ```
 
-`check` 覆盖业务规则、并发与权限、四种模板独立构建、原生页面处理逻辑和 WXML / WXSS 编译。浏览器测试使用上一步生成的离线页面。若已安装 Chromium，可通过 `CHROMIUM_PATH` 指定可执行文件路径。详见[开发与验证](CONTRIBUTING.md)。
+`check` 覆盖业务规则、并发与权限、四种模板独立构建、原生页面处理逻辑和 WXML / WXSS 编译。浏览器测试单独构建示例页面。若已安装 Chromium，可通过 `CHROMIUM_PATH` 指定可执行文件路径。详见[开发与验证](CONTRIBUTING.md)。
 
 | 目录                                                 | 用途                                   |
 | ---------------------------------------------------- | -------------------------------------- |

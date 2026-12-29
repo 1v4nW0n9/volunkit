@@ -311,3 +311,133 @@ test('cloud client retries lost responses with the original ID and never retries
   assert.equal(sent.length, 3)
   assert.notEqual(sent[0].requestId, sent[2].requestId)
 })
+
+test('packaged cloud client and function interoperate through the SDK boundary without local fixtures', async () => {
+  // The host simulates authenticated WeChat calls and one transactional document.
+  // Load both bundles as generated, including the actual server entry point.
+  const vm = require('node:vm')
+  const { accountId } = require('../cloudfunctions/volunkit/service')
+  const folder = path.join(cloud, 'cloudfunctions', 'volunkit')
+  const deployment = json(path.join(folder, 'deployment.json'))
+  const { appId } = deployment
+  let actor = 'visitor',
+    data = null,
+    now = Date.parse('2027-04-04T06:00:00+08:00')
+  const db = {
+    collection(name) {
+      assert.equal(name, 'volunkit')
+      return {
+        doc(id) {
+          assert.equal(id, 'deployment')
+          return {
+            get: async () => ({ data: copy(data) }),
+            set: async (input) => {
+              data = copy(input.data)
+            },
+          }
+        },
+      }
+    },
+    runTransaction: (work) => work(db),
+  }
+  const sdk = {
+    DYNAMIC_CURRENT_ENV: 'active-test-environment',
+    init(options) {
+      assert.equal(options.env, this.DYNAMIC_CURRENT_ENV)
+    },
+    database(options) {
+      assert.equal(options.throwOnNotFound, false)
+      return db
+    },
+    getWXContext: () => ({ APPID: appId, OPENID: actor }),
+  }
+  const server = {}
+  vm.runInNewContext(fs.readFileSync(path.join(folder, 'index.js'), 'utf8'), {
+    exports: server,
+    Buffer,
+    Date: class extends Date {
+      static now() {
+        return now
+      }
+    },
+    process: { env: { VOLUNKIT_ADMINS: ' , ' + accountId(appId, 'operator') + ' , ' } },
+    require(name) {
+      if (name === 'wx-server-sdk') return sdk
+      if (name === 'node:crypto') return require('node:crypto')
+      if (name === './deployment.json') return deployment
+      throw new Error('unexpected cloud dependency ' + name)
+    },
+  })
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init: (settings) => assert.equal(settings.env, cloudStub.envId),
+    callFunction: async ({ data }) => ({
+      result: copy(await server.main({ ...data, userInfo: { openId: 'operator' } })),
+    }),
+  })
+  const call = (openid, type, fields = {}) => {
+    actor = openid
+    return mini.app.api.call({ type, ...fields })
+  }
+  const visitor = await call('visitor', 'view')
+  assert.equal(visitor.view.me.admin, false)
+  assert.equal(visitor.view.events.length, 0)
+  assert.equal(data, null)
+  for (const [id, roles] of [
+    ['host', ['owner']],
+    ['sender', ['publisher']],
+    ['helper', []],
+  ]) {
+    const apply = await call(id, 'apply', { name: id })
+    const update = await call('operator', 'member', {
+      userId: apply.view.me.id,
+      status: 'active',
+      roles,
+      qualifications: { trained: null },
+    })
+    assert.equal(update.ok, true)
+    assert.equal(update.view.me.admin, true)
+  }
+  const { eventId } = await call('host', 'create', {
+    templateId: 'family_tour',
+    templateVersion: 1,
+    title: '体验活动',
+    location: '南门',
+    start: '2027-04-05 09:00',
+    overrides: { minimum: 1, children: 1, people: 2 },
+  })
+  assert.ok(eventId)
+  assert.equal((await call('operator', 'review', { eventId, accept: true })).ok, true)
+  assert.equal((await call('helper', 'enroll', { eventId })).ok, true)
+  assert.equal((await call('host', 'confirm', { eventId })).ok, true)
+  const { view } = await call('sender', 'confirm', { eventId })
+  const token = view.events[0].shareToken
+  assert.match(token, /^[a-f0-9]{48}$/)
+  const reserved = await call('visitor', 'book', {
+    eventId,
+    token,
+    adults: 1,
+    children: 1,
+    name: '测试家庭',
+  })
+  assert.equal(reserved.view.events[0].status.opening, 'full')
+  assert.equal(reserved.view.events[0].roster, undefined)
+  assert.equal(reserved.view.events[0].shareToken, undefined)
+  assert.equal((await call('guest2', 'view')).view.events.length, 0)
+  now = Date.parse('2027-04-05T08:45:00+08:00')
+  const start = await call('host', 'start', { eventId })
+  const code = start.view.events[0].checkin.code
+  assert.match(code, /^[1-9][0-9]{5}$/)
+  const checked = await call('helper', 'checkin', { eventId, code })
+  assert.equal(checked.ok, true)
+  assert.equal(checked.view.totalMinutes, 0)
+  now += 90 * 60000
+  assert.equal(
+    (await call('host', 'settle', { eventId, userId: checked.view.me.id, minutes: 90 })).ok,
+    true,
+  )
+  assert.equal((await call('host', 'close', { eventId })).ok, true)
+  assert.equal((await call('helper', 'view')).view.totalMinutes, 90)
+  assert.equal(data.state.records.length, 1)
+  assert.equal((await call('visitor', 'report')).code, 'FORBIDDEN')
+  assert.match((await call('operator', 'report')).csv, /体验活动/)
+})

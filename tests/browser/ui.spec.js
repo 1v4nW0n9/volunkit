@@ -2,7 +2,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { test, expect } = require('@playwright/test')
 const axe = require('axe-core')
-const root = path.resolve(__dirname, '../..')
+const asset = (file) => path.join(process.env.VOLUNKIT_UI_BUILD, file)
 
 const action = (p, name, value) =>
   p.locator('[data-action="' + name + '"]' + (value === undefined ? '' : '[data-value="' + value + '"]'))
@@ -50,7 +50,7 @@ test.beforeEach(async ({ page }) => {
       ['/demo.html', '/configurator.html'].includes(url.pathname)
     ) {
       return route.fulfill({
-        path: path.join(root, 'dist', url.pathname.slice(1)),
+        path: asset(url.pathname.slice(1)),
         contentType: 'text/html; charset=utf-8',
       })
     }
@@ -253,7 +253,7 @@ test('export, import and open a branded offline demo, escaped labels stay inert'
   await page.locator('[data-path="team.brand.team"]').fill(title)
   await page
     .locator('[data-upload="team.brand.logo"]')
-    .setInputFiles(path.join(root, 'dist/local/miniprogram/assets/sprout.png'))
+    .setInputFiles(asset('local/miniprogram/assets/sprout.png'))
   await expect(page.locator('.phone-head img')).toHaveAttribute('src', /^data:image\/png/)
   await click(page, 'templates')
   await page.locator('[data-path="templates.0.staff.minimum"]').fill('4')

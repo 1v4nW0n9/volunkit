@@ -24,5 +24,10 @@
     "esbuild": "0.28.2",
     "miniprogram-compiler": "0.2.3",
     "prettier": "3.10.3"
+  },
+  "overrides": {
+    "miniprogram-compiler": {
+      "glob": "15.0.19"
+    }
   }
 }
