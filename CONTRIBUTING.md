@@ -1,0 +1,54 @@
+# 开发与验证
+
+[配置手册](docs/configuration.md) · [架构与扩展](docs/architecture.md) · [数据与安全](SECURITY.md)
+
+## 开始开发
+
+建议安装 Node.js 24 LTS 和随附的 npm。首次安装依赖需要访问 npm 仓库。根目录与云函数各自拥有锁文件。
+
+```sh
+npm ci
+npm run check
+npx playwright install chromium
+npm run test:ui
+```
+
+只验证公共代码时，无需创建 `private/`。如要修改团队配置，先执行 `npm run init`。默认测试使用 [examples/](examples/) 中的虚构数据。浏览器测试依赖上一次本地构建的 HTML，验证标准示例时应在没有团队私有配置的干净工作副本中执行。
+
+| 命令                  | 范围                                                                  |
+| --------------------- | --------------------------------------------------------------------- |
+| `npm test`            | Node 测试，覆盖规则、云端事务模拟、独立构建和编译后的微信页面处理逻辑 |
+| `npm run build`       | 输出本地小程序和两个单文件网页                                        |
+| `npm run check:mini`  | 编译 `dist/local/miniprogram` 中的 WXML 和 WXSS                       |
+| `npm run check`       | 顺序执行上述三步                                                      |
+| `npm run test:ui`     | Playwright 交互回归、配置导入导出、多宽度与基础无障碍检查             |
+| `npm run format`      | 格式化项目代码和文档                                                  |
+| `npm run build:cloud` | 读取私有配置，生成团队云端工程，不执行部署                            |
+
+浏览器测试通过拦截请求读取本地 HTML，无需启动服务器。已有 Chromium 时可设置 `CHROMIUM_PATH` 代替 Playwright 下载。需要保留虚构示例的截图时，可将 `VOLUNKIT_SHOTS_DIR` 指向仓库外的受控目录。
+
+```sh
+CHROMIUM_PATH=/usr/bin/chromium npm run test:ui
+```
+
+原生编译使用锁定的 `miniprogram-compiler` 所附 `wcc` 与 `wcsc`。Linux 和 macOS 的对应程序为 x86-64，Apple Silicon 可使用 Rosetta。其他架构请在兼容环境运行完整套件。`tests/native.js` 使用编译后的模板函数及模拟的 `wx` API 检查事件处理和可见文字。它无法验证真实设备上的排版、账号、分享和云权限，相关操作见[真机验收](docs/deploy.md#真机验收)。
+
+## 变更规则
+
+- 改业务规则先写一条可重现的场景测试。按钮显隐放在视图与呈现层，服务端在每次写入时独立校验。
+- 新增配置项时同步更新校验器、示例、配置器、导入导出、测试与文档。确保旧活动仍能依据自身快照运行，必要时提供迁移方案。
+- 变更容量或参与状态时覆盖重放、并发、资质变化、取消、补招、历史记录和数据最小化。变更 UI 时至少验证键盘操作和手机宽度。
+- 更新 SDK 或工具时检查锁文件与安全公告。云函数安装依赖后可单独运行 `npm audit --prefix cloudfunctions/volunkit --omit=dev`。
+- 修改公共源码，在 `dist/` 验证构建结果。团队自己的名称、素材、数据、AppID、导出文件和调试日志不进入提交。
+
+## 提交前
+
+```sh
+git status --short
+git diff --cached --check
+git diff --cached --stat
+npm run check
+npm run test:ui
+```
+
+说明变更影响的角色、模板、已执行测试和仍需真机确认的事项。涉及隐私或安全问题时，按[安全说明](SECURITY.md)使用私密渠道。

@@ -1,0 +1,44 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { defaults, fixture } = require('./fixture')
+
+const root = path.resolve(__dirname, '..')
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
+const documents = [
+  'README.md',
+  'CONTRIBUTING.md',
+  'SECURITY.md',
+  'docs/configuration.md',
+  'docs/architecture.md',
+  'docs/deploy.md',
+]
+
+test('repository documentation links resolve and command names match the package', () => {
+  const scripts = Object.keys(JSON.parse(read('package.json')).scripts)
+  for (const name of documents) {
+    const doc = read(name)
+    for (const [, link] of doc.matchAll(/\]\(([^)]+)\)/g)) {
+      const [target] = link.split('#')
+      if (target.startsWith('https://') || !target) continue
+      assert.ok(fs.existsSync(path.resolve(root, path.dirname(name), target)), name + ' → ' + link)
+    }
+    for (const [, script] of doc.matchAll(/npm run ([a-z:-]+)/g))
+      assert.ok(scripts.includes(script), script)
+  }
+})
+
+test('the configuration guide includes a working custom template with one approval', () => {
+  const sample = read('docs/configuration.md').match(/```json\s*([\s\S]*?)```/)
+  assert.ok(sample)
+  const config = defaults()
+  config.templates = JSON.parse(sample[1])
+  const f = fixture(config)
+  assert.equal(f.event().status.staff.minimum, 5)
+  f.act('member', 'enroll')
+  f.act('owner', 'confirm')
+  assert.equal(f.event().status.opening, 'open')
+  f.reserve(f.event().shareToken)
+  assert.equal(f.event().status.audience.remaining, 6)
+})
