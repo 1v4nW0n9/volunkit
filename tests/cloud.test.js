@@ -210,3 +210,122 @@ test('a read-only visitor cannot grow storage by marking an empty inbox as read'
   )
   assert.equal(cloud.data(), null)
 })
+
+test('500-row handoff keeps the active queue and exceptions through SQLite, WeChat and a new offline session', async (t) => {
+  const { create, change } = require('../core/work/project')
+  const { defaults: planFor, table } = require('../core/work/plan')
+  const { restore } = require('../core/work/portable')
+  const { inspect } = require('../core/work/inspect')
+  const { ledger } = require('../core/work/shifts')
+  const { delimited, mapRows } = require('../io/tables')
+  const { store, random } = require('../server/store')
+  const plan = planFor('materials')
+  const ctx = { actor: '筹备组', now: NOW }
+  const team = defaults().team
+  const p = create(
+    {
+      id: 'trial_500',
+      team: team.brand.team,
+      teamKey: team.key,
+      color: team.theme.primary,
+      title: '交接演练',
+      name: '第一批',
+      plan,
+    },
+    ctx,
+  )
+  const data = ['明细编号,楼栋,房号,套餐,份数,提交人代号,通知对象代号,确认人代号']
+  for (let i = 1; i <= 500; ++i) {
+    const area = i % 50 === 0 ? '商务楼7层701室' : 1 + (i % 10) + '栋'
+    data.push(
+      [
+        'T' + i,
+        area,
+        1000 + i,
+        i % 2 ? '教具' : '文具',
+        1 + (i % 2),
+        '帮办' + i,
+        '联络' + i,
+        '确认' + i,
+      ].join(','),
+    )
+  }
+  const rows = mapRows(delimited(data.join('\n')), table(plan, 'demands'))
+  const intake = change(p, { type: 'import', batchId: 1, kind: 'demands', rows }, ctx)
+  const offline = change(
+    intake,
+    {
+      type: 'add',
+      batchId: 1,
+      kind: 'hours',
+      source: 'paper',
+      values: {
+        code: 'H1',
+        member: '轮值甲',
+        checkin: '2026-01-01 09:00',
+        minutes: '105',
+        reviewer: '负责人',
+      },
+    },
+    ctx,
+  )
+  function tally(project) {
+    const b = project.batches[0],
+      r = inspect(b)
+    return [r.ready.length, r.issues.length, r.units, r.done, r.open, ledger(b).minutes]
+  }
+  assert.deepEqual(tally(offline), [490, 10, 740, 0, 0, 105])
+
+  const admin = random(),
+    db = store(':memory:', admin, () => NOW)
+  t.after(() => db.close())
+  db.operate(admin, { op: 'install', data: copy(offline) })
+  const assignment = { batchId: 1, actor: '协作甲', area: '2号楼' }
+  const secret = db.operate(admin, { op: 'issue', data: { role: 'worker', hours: 2, ...assignment } })
+    .result.secret
+  db.operate(secret, {
+    op: 'apply',
+    revision: offline.revision,
+    requestId: 'webclaim',
+    data: { type: 'claim', id: 1 },
+  })
+  db.operate(secret, {
+    op: 'apply',
+    revision: offline.revision + 1,
+    requestId: 'webissue',
+    data: { type: 'progress', id: 1, stage: 'issue', note: '暂时未领取' },
+  })
+  const web = db.operate(admin, { op: 'view' }).view.project
+  assert.deepEqual(tally(web), [490, 10, 740, 0, 1, 105])
+
+  const cloud = cloudFixture()
+  const send = async (actor, type, fields = {}) => {
+    const readonly = ['workspaceExport', 'workspaceView'].includes(type)
+    const result = await cloud.call(actor, {
+      type,
+      ...fields,
+      ...(readonly ? {} : { requestId: 'try_' + type }),
+    })
+    assert.equal(result.ok, true, result.code)
+    return result
+  }
+  await send('operator', 'workspaceInstall', { project: web })
+  const userId = (await send('staff', 'apply', { name: '轮值' })).view.me.id
+  await send('operator', 'member', { userId, status: 'active', roles: [], qualifications: {} })
+  assert.equal((await cloud.call('staff', { type: 'workspaceView' })).code, 'FORBIDDEN')
+  await send('operator', 'workspaceGrant', { userId, ...assignment })
+  const w = (await send('staff', 'workspaceView')).workspace
+  assert.equal(w.rows.length, 50)
+  assert.equal(w.rows.filter((r) => r.reference).length, 1)
+  assert.equal(w.rows[0].note, '暂时未领取')
+  assert.equal(w.rows[0].notify, '联络1')
+  await send('staff', 'workspaceAct', {
+    revision: w.revision,
+    operation: { type: 'progress', stage: 'done', id: 1, confirmedBy: '确认1' },
+  })
+  const returned = restore((await send('operator', 'workspaceExport')).project)
+  assert.equal(returned.id, p.id)
+  assert.deepEqual(tally(returned), [490, 10, 740, 1, 0, 105])
+  assert.equal(returned.batches[0].demands[49].values.area, '商务楼7层701室')
+  assert.ok(!JSON.stringify(returned).includes(userId) && !JSON.stringify(returned).includes(secret))
+})
