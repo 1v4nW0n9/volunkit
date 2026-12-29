@@ -10,10 +10,10 @@
   "scripts": {
     "init": "node tools/init.js",
     "build": "node tools/build.js",
+    "build:cloud": "node tools/build.js --cloud",
     "kit": "node tools/kit.js",
     "preview": "node tools/preview.js",
     "web": "node dist/web/server.cjs",
-    "build:cloud": "node tools/build.js --cloud",
     "test": "node --test --test-isolation=none tests/*.test.js",
     "test:ui": "playwright test",
     "check:mini": "node tools/compile.js dist/local/miniprogram",

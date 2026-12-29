@@ -15,14 +15,24 @@ npm run test:ui
 
 只验证公共代码时，无需创建 `private/`。如要修改团队配置，先执行 `npm run init`。浏览器测试只用 [examples/](examples/) 中的虚构数据，在 `.local/` 中构建独立的临时工程，结束后清理。测试和截图不会读取已有的 `dist/` 团队页面。
 
+### 协作工具包
+
+`npm run build` 同时生成团队定制入口 `dist/VolunKit.html`、独立协作服务 `dist/web/` 和下表中的活动工程。需要准备对外分发的样例时使用单独的 `kit` 命令。
+
+| 命令              | 范围                                                           |
+| ----------------- | -------------------------------------------------------------- |
+| `npm run kit`     | 隔离构建仅含公共样例的 `start/VolunKit.html`，用于仓库首页下载 |
+| `npm run preview` | 仅提供样例 HTML，不接收业务数据                                |
+| `npm run web`     | 构建后在本机运行团队网页，默认数据目录为 `private/web`         |
+
+### 活动工程和验证
+
 | 命令                  | 范围                                                                  |
 | --------------------- | --------------------------------------------------------------------- |
 | `npm test`            | Node 测试，覆盖规则、云端事务模拟、独立构建和编译后的微信页面处理逻辑 |
-| `npm run build`       | 输出本地小程序、三个单文件网页和独立网页服务                          |
-| `npm run kit`         | 隔离构建仅含公共样例的 `start/VolunKit.html`，用于仓库首页下载        |
-| `npm run web`         | 构建后在本机运行团队网页，默认数据目录为 `private/web`                |
+| `npm run build`       | 输出本地小程序和两个单文件网页                                        |
 | `npm run check:mini`  | 编译 `dist/local/miniprogram` 中的 WXML 和 WXSS                       |
-| `npm run check`       | 顺序执行上述三步                                                      |
+| `npm run check`       | 顺序执行 Node 测试、本地构建与小程序编译                              |
 | `npm run test:ui`     | Playwright 交互回归、配置导入导出、多宽度与基础无障碍检查             |
 | `npm run format`      | 格式化项目代码和文档                                                  |
 | `npm run build:cloud` | 读取私有配置，生成团队云端工程，不执行部署                            |
