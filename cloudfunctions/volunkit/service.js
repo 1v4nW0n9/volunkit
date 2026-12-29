@@ -6,6 +6,7 @@ const { request } = require('../../core/request')
 
 const MAX_BYTES = 800 * 1024
 const COLLECTION = 'volunkit'
+const sizeOf = (data) => Buffer.byteLength(JSON.stringify(data))
 
 function accountId(appId, openId) {
   // WeChat identifiers never go into the response or the application document.
@@ -29,6 +30,17 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
       )
       const actorId = accountId(APPID, OPENID)
       const admin = adminIds.includes(actorId)
+      const withUsage = (state, reply) => {
+        if (admin && reply.view) {
+          const bytes = sizeOf({ appId, state })
+          reply.view.storage = {
+            usedKiB: Math.ceil(bytes / 1024),
+            limitKiB: MAX_BYTES / 1024,
+            warning: bytes >= MAX_BYTES * 0.7,
+          }
+        }
+        return reply
+      }
       const context = () => ({
         actorId,
         admin,
@@ -45,7 +57,8 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
         return data.state
       }
       if (input && ['view', 'report'].includes(input.type)) {
-        return request(await load(doc(db)), context(), input).reply
+        const state = await load(doc(db))
+        return withUsage(state, request(state, context(), input).reply)
       }
       // Capacity, qualification changes, check-in attempts and the ledger share one
       // transaction boundary. The callback can be retried, so it has no external effects.
@@ -55,14 +68,10 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
         const { state, reply } = request(current, context(), input)
         if (state !== current) {
           const data = { appId, state }
-          ensure(
-            Buffer.byteLength(JSON.stringify(data)) <= MAX_BYTES,
-            'LIMIT',
-            '试点存储已达上限，请联系维护人备份并迁移',
-          )
+          ensure(sizeOf(data) <= MAX_BYTES, 'LIMIT', '试点存储已达上限，请联系维护人备份并迁移')
           await ref.set({ data })
         }
-        return reply
+        return withUsage(state, reply)
       })
     } catch (error) {
       if (error instanceof RuleError) return { ok: false, code: error.code, message: error.message }

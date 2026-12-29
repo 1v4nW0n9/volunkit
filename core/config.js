@@ -9,12 +9,17 @@ function fields(value, names, label, limit) {
   for (const name of names) text(value[name], label + '.' + name, limit)
 }
 
-function image(value, choices, label) {
-  if (choices.includes(value)) return
+function image(value, choices, label, packed = false) {
+  if (
+    choices.includes(value) ||
+    (packed && typeof value === 'string' && /^image_[a-f0-9]{16}$/.test(value))
+  )
+    return
   ensure(
     typeof value === 'string' &&
       value.length <= 280000 &&
-      /^data:image\/(?:png|jpeg);base64,(?:iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/]+={0,2}$/.test(value),
+      /^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[A-Za-z0-9+/]+={0,2}$/.test(value) &&
+      Math.floor((value.split(',')[1].replace(/=+$/, '').length * 3) / 4) <= 200 * 1024,
     'INVALID',
     label + '只能用内置插图或不超过 200 KB 的 PNG、JPEG',
   )
@@ -76,7 +81,7 @@ function validateTeam(t) {
   return t
 }
 
-function validateTemplate(t, team) {
+function validateTemplate(t, team, packed = false) {
   keys(
     t,
     [
@@ -96,7 +101,7 @@ function validateTemplate(t, team) {
   identifier(t.id, '模板标识')
   integer(t.version, '模板版本', 1, 999999)
   text(t.name, '模板名称', 18)
-  image(t.art, ART, '模板插画')
+  image(t.art, ART, '模板插画', packed)
   integer(t.minutes, '计划时长', 1, 1440)
   keys(t.publication, ['review'], '发布规则')
   bool(t.publication.review, '需要审批')
@@ -168,9 +173,14 @@ function validateConfig(config) {
 }
 
 // Only expose explicit per-event parameters, never accept a client-supplied policy.
-function snapshot(config, templateId, overrides = {}) {
+function snapshot(config, templateId, overrides = {}, version) {
   const tpl = config.templates.find((t) => t.id === templateId)
   ensure(tpl, 'TEMPLATE', '找不到该活动模板，请刷新后重试')
+  ensure(
+    version === undefined || tpl.version === version,
+    'TEMPLATE',
+    '模板已更新，请打开最新版本的小程序再发起活动',
+  )
   const rules = copy(tpl)
   const allowed = ['minutes', 'minimum']
   if (rules.audience) allowed.push('people')
@@ -181,7 +191,7 @@ function snapshot(config, templateId, overrides = {}) {
   for (const key of ['people', 'children']) {
     if (key in overrides) rules.audience.capacity[key] = overrides[key]
   }
-  return validateTemplate(rules, config.team)
+  return validateTemplate(rules, config.team, true)
 }
 
 module.exports = { ART, TERMS, NAV, validateTeam, validateTemplate, validateConfig, snapshot }

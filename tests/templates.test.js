@@ -212,3 +212,41 @@ test('administrative CSV report protects cells and contains no WeChat identifier
   assert.match(csv, /"'=1\+2, ""文字"""/)
   assert.doesNotMatch(csv, /628316|member|userId|OPENID/)
 })
+
+test('a high custom minimum can be completed in the demo by a single user', () => {
+  for (const mode of ['instant', 'assigned', 'review']) {
+    const c = defaults()
+    c.templates = [c.templates[0]]
+    c.templates[0].staff.minimum = 12
+    c.templates[0].staff.signup = mode
+    const f = fixture(c)
+    assert.equal(f.event().status.staff.confirmed, 11)
+    if (mode === 'assigned') f.act('owner', 'assign', { userId: 'member' })
+    else f.act('member', 'enroll')
+    if (mode === 'review') f.act('owner', 'decide', { userId: 'member', accept: true })
+    assert.equal(f.event().status.opening, 'event_owner')
+    assert.equal(f.event().status.staff.confirmed, 12)
+  }
+})
+
+test('stale clients cannot accidentally create an event under a newer template', () => {
+  const f = fixture()
+  const { createForm } = require('../client/present')
+  const input = createForm(f.config.templates[0], {
+    title: '户外观察',
+    location: '南门',
+    date: '2027-07-07',
+    time: '09:00',
+    minutes: '90',
+    minimum: '3',
+    children: '6',
+    people: '12',
+    note: '',
+  })
+  assert.equal(input.templateVersion, 1)
+  f.config.templates[0].version = 2
+  f.throws(() => f.send('owner', 'create', input), 'TEMPLATE')
+  const { eventId } = f.send('owner', 'create', { ...input, templateVersion: 2 })
+  assert.equal(f.event('owner', eventId).version, 2)
+  assert.equal(f.event().version, 1)
+})

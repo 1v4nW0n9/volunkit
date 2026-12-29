@@ -178,3 +178,35 @@ test('pilot size guard rejects before writing', async () => {
   assert.equal(result.code, 'LIMIT')
   assert.equal(cloud.data().state.revision, f.state().revision)
 })
+
+test('only administrators see pilot storage usage, with a warning before reaching the limit', async () => {
+  const f = fixture()
+  f.state().audit.push({ type: 'test', detail: 'x'.repeat(Math.ceil(MAX_BYTES * 0.71)) })
+  const cloud = cloudFixture(f.state())
+  const { view } = await cloud.call('operator', { type: 'view' })
+  assert.equal(view.storage.warning, true)
+  assert.ok(view.storage.usedKiB >= (0.7 * MAX_BYTES) / 1024)
+  assert.equal(view.storage.limitKiB, MAX_BYTES / 1024)
+  assert.equal((await cloud.call('reader', { type: 'view' })).view.storage, undefined)
+  const first = await cloudFixture().call('operator', { type: 'view' })
+  assert.equal(first.view.storage.warning, false)
+})
+
+test('a read-only visitor cannot grow storage by marking an empty inbox as read', async () => {
+  const cloud = cloudFixture()
+  const result = await cloud.call('visitor', { type: 'read', requestId: 'read-inbox' })
+  assert.equal(result.ok, true)
+  assert.equal(cloud.data(), null)
+  assert.equal(
+    (
+      await cloud.call('visitor', {
+        type: 'apply',
+        name: '青禾',
+        eventId: 'other',
+        requestId: 'apply-bad',
+      })
+    ).code,
+    'INVALID',
+  )
+  assert.equal(cloud.data(), null)
+})

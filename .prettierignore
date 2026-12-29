@@ -1,6 +1,10 @@
 private/
 dist/
 node_modules/
+.local/
+artifacts/
+playwright-report/
+test-results/
 **/package-lock.json
 tests/output/
 *.svg

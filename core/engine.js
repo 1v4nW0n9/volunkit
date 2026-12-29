@@ -162,7 +162,7 @@ function eventFields(cmd, now) {
 
 function create(state, ctx, cmd, user) {
   ensure(rules.hasRole(user, 'owner'), 'FORBIDDEN', '需要发起活动的权限')
-  const policy = snapshot(ctx.config, cmd.templateId, cmd.overrides)
+  const policy = snapshot(ctx.config, cmd.templateId, cmd.overrides, cmd.templateVersion)
   const event = {
     id: nextId(state, 'e'),
     ownerId: user.id,
@@ -347,7 +347,9 @@ function attendance(state, ctx, cmd, user, event) {
         notify(state, ctx, row.userId, event, '本场已开始，未确认的岗位申请已关闭。')
       }
     } else ensure(event.stage === 'running', 'STAGE', '本场未在签到')
-    shift.checkin = { code: ctx.code(), expiresAt: ctx.now + 15 * 60000, attempts: {} }
+    const end = rules.endTime(event)
+    ensure(ctx.now < end, 'LATE', '已超过本场计划结束时间')
+    shift.checkin = { code: ctx.code(), expiresAt: Math.min(ctx.now + 15 * 60000, end), attempts: {} }
     return
   }
   const p = rules.participant(event, user.id)
@@ -360,6 +362,7 @@ function attendance(state, ctx, cmd, user, event) {
   const why = rules.eligibility(event, user, ctx.now)
   ensure(!why, 'INELIGIBLE', why)
   const check = shift.checkin
+  ensure(ctx.now < rules.endTime(event), 'LATE', '已超过本场计划结束时间')
   ensure(check && check.expiresAt > ctx.now, 'EXPIRED', '签到码已过期，请联系现场负责人刷新')
   const attempts = check.attempts[p.id] || 0
   ensure(attempts < 5, 'LOCKED', '尝试次数已达上限，请联系现场负责人刷新')

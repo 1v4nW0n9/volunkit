@@ -1,0 +1,12 @@
+const { localSession } = require('../demo/local')
+const { present, palette, createForm } = require('./present')
+
+function connect(site) {
+  const session = localSession(site.config, {
+    get: (key) => wx.getStorageSync(key),
+    set: (key, value) => wx.setStorageSync(key, value),
+  })
+  return { ...session, call: async (input) => session.call(input) }
+}
+
+module.exports = { connect, present, palette, createForm }

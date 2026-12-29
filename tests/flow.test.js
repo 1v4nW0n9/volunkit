@@ -267,3 +267,139 @@ test('template mutations affect only new events and not the stored policy snapsh
   assert.equal(next.audience.capacity.children, 12)
   assert.equal(next.stage, 'published')
 })
+
+test('an administrator with multiple roles cannot approve their own event, privileges or both opening steps', () => {
+  const f = fixture()
+  const { request } = require('../core/request')
+  const { demoContext } = require('../demo/local')
+  const admin = { ...demoContext(f.config, 'owner', f.now()), admin: true }
+  const { eventId } = f.send('owner', 'create', {
+    templateId: 'patrol',
+    title: '巡护',
+    start: '2027-05-01 09:00',
+    location: '驿站',
+  })
+  const op = (input) => request(f.state(), admin, { requestId: 'admin-test', ...input })
+  f.throws(() => op({ type: 'review', accept: true, eventId }), 'FORBIDDEN')
+  f.throws(
+    () =>
+      op({
+        type: 'member',
+        userId: 'owner',
+        status: 'active',
+        roles: ['owner', 'publisher'],
+        qualifications: {},
+      }),
+    'FORBIDDEN',
+  )
+  f.change('owner', { roles: ['owner', 'publisher'] })
+  f.act('member', 'enroll')
+  f.act('owner', 'confirm')
+  assert.equal(f.event('owner').can.confirm, false)
+  f.throws(() => f.act('owner', 'confirm'), 'FORBIDDEN')
+  f.act('publisher', 'confirm')
+  assert.equal(f.event().status.opening, 'open')
+})
+
+test('shortage before the second approval also invalidates the first approval', () => {
+  const f = fixture()
+  f.act('member', 'enroll')
+  f.act('owner', 'confirm')
+  f.act('member', 'withdraw')
+  assert.equal(f.event().confirmedSteps, 0)
+  assert.equal(f.event().urgent, true)
+  assert.equal(f.event('publisher').can.confirm, false)
+  f.act('member', 'enroll')
+  assert.equal(f.event().status.opening, 'event_owner')
+  f.throws(() => f.act('publisher', 'confirm'), 'FORBIDDEN')
+  f.act('owner', 'confirm')
+  f.act('publisher', 'confirm')
+  assert.ok(f.event('publisher').shareToken)
+})
+
+test('attendance ends at the planned end even when a code was issued in the final minute', () => {
+  const f = fixture()
+  const { parseTime } = require('../core/validate')
+  f.open()
+  const end = parseTime(f.event().end)
+  f.tick(end - f.now() - 60000)
+  f.act('owner', 'start')
+  assert.equal(f.event('owner').checkin.expires, f.event().end)
+  f.act('member', 'checkin', { code: '628316' })
+  f.tick(60000)
+  f.throws(() => f.act('a', 'checkin', { code: '628316' }), 'LATE')
+  f.throws(() => f.act('owner', 'renewCode'), 'LATE')
+  assert.equal(f.event().can.renewCode, false)
+  assert.equal(f.event('a').can.checkin, false)
+  assert.equal(f.event().checkin.code, '')
+  f.act('owner', 'close')
+  f.act('owner', 'settle', { userId: 'member', minutes: 1 })
+  assert.equal(f.view('member').totalMinutes, 1)
+  const late = fixture()
+  late.open()
+  late.tick(end - late.now())
+  late.throws(() => late.act('owner', 'start'), 'LATE')
+})
+
+test('interleaved household bookings, withdrawals and pauses agree with an independent capacity model', () => {
+  const f = fixture()
+  const token = f.open()
+  const expected = new Map()
+  let random = 101
+  function pick(total) {
+    random = (random * 48271) % 2147483647
+    return random % total
+  }
+  let successes = 0,
+    releases = 0
+  for (let i = 0; i < 180; i++) {
+    if (i % 30 === 12) f.act('member', 'withdraw')
+    if (i % 30 === 17) {
+      f.act('member', 'enroll')
+      f.act('owner', 'confirm')
+      f.act('publisher', 'confirm')
+    }
+    const paused = i % 30 >= 12 && i % 30 < 17
+    const id = 'family' + pick(8)
+    if (expected.has(id) && pick(3) !== 0) {
+      f.act(id, 'release')
+      expected.delete(id)
+      releases++
+    } else {
+      const adults = 1 + pick(4),
+        children = 1 + pick(3)
+      const usedChildren = [...expected.values()].reduce((sum, b) => sum + b.children, 0)
+      const usedPeople = [...expected.values()].reduce((sum, b) => sum + b.adults + b.children, 0)
+      const success =
+        !expected.has(id) &&
+        !paused &&
+        usedChildren + children <= 8 &&
+        usedPeople + adults + children <= 16
+      const book = () => f.reserve(token, id, { adults, children })
+      if (!success) {
+        const revision = f.state().revision
+        assert.throws(book, (err) =>
+          ['DUPLICATE', 'CLOSED', 'FULL', 'CHILD_CAPACITY', 'PEOPLE_CAPACITY'].includes(err.code),
+        )
+        assert.equal(f.state().revision, revision)
+      } else {
+        assert.equal(book().ok, true)
+        expected.set(id, { adults, children })
+        successes++
+      }
+    }
+    const status = f.event().status
+    assert.equal(status.audience.count, expected.size)
+    assert.equal(
+      status.audience.adults,
+      [...expected.values()].reduce((sum, b) => sum + b.adults, 0),
+    )
+    assert.equal(
+      status.audience.children,
+      [...expected.values()].reduce((sum, b) => sum + b.children, 0),
+    )
+    assert.ok(status.audience.children <= 8 && status.audience.people <= 16)
+    if (paused) assert.equal(status.opening, 'paused')
+  }
+  assert.ok(successes > 20 && releases > 20)
+})

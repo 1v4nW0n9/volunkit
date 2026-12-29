@@ -42,7 +42,7 @@ function canSee(event, user, token) {
 function eligibility(event, person, now) {
   if (event.ownerId === person.id) return '本场负责人不能兼任本场岗位'
   if (person.status !== 'active') return '仅限在册成员'
-  const through = Math.max(now, event.startsAt + event.rules.minutes * 60000)
+  const through = Math.max(now, endTime(event))
   for (const key of event.rules.staff.requires) {
     const until = person.qualifications[key]
     if (until !== null && !(Number.isFinite(until) && until >= through)) {
@@ -183,7 +183,11 @@ function mayStart(state, event, ctx) {
   ensure(event.stage === 'published', 'STAGE', '本场尚未发布或已开始')
   ensure(!staffing(state, event, ctx.now).missing, 'SHORTAGE', '岗位人数尚未达标')
   ensure(ctx.demo || ctx.now >= event.startsAt - 30 * 60000, 'EARLY', '距开场 30 分钟内可开启签到')
-  ensure(ctx.now < event.startsAt + event.rules.minutes * 60000, 'LATE', '已超过本场计划结束时间')
+  ensure(ctx.now < endTime(event), 'LATE', '已超过本场计划结束时间')
+}
+
+function endTime(event) {
+  return event.startsAt + event.rules.minutes * 60000
 }
 
 // Return a user-facing reason for a disabled action without swallowing programming errors.
@@ -215,5 +219,6 @@ module.exports = {
   canConfirm,
   canShare,
   mayStart,
+  endTime,
   reasonFor,
 }

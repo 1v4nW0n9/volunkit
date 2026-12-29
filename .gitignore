@@ -3,6 +3,13 @@
 /dist/
 /.local/
 /artifacts/
+team.json
+templates.json
+!examples/team.json
+!examples/templates.json
+cloud.json
+deployment.json
+*-demo.html
 project.private.config.json
 .cloudbase/
 .env

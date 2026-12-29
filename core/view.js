@@ -36,11 +36,12 @@ function projectEvent(state, ctx, event, user, token) {
     release: !!reservation && stage === 'published',
     share: ['open', 'full'].includes(status.opening) && r.canShare(event, user),
     start: own && !startReason,
-    renewCode: own && stage === 'running',
+    renewCode: own && stage === 'running' && now < r.endTime(event),
     close: own && stage === 'running',
     cancel: own && ['published', 'pending', 'returned'].includes(stage),
     checkin:
       stage === 'running' &&
+      now < r.endTime(event) &&
       !!mine &&
       mine.status === 'confirmed' &&
       mine.checkedAt === null &&
@@ -54,7 +55,7 @@ function projectEvent(state, ctx, event, user, token) {
     location: event.location,
     note: event.note,
     start: localTime(event.startsAt),
-    end: localTime(event.startsAt + policy.minutes * 60000),
+    end: localTime(r.endTime(event)),
     stage,
     feedback: event.feedback,
     own,
@@ -108,9 +109,9 @@ function projectEvent(state, ctx, event, user, token) {
       .filter((person) => !r.reasonFor(() => r.checkStaff(state, event, person, now, true)))
       .map((m) => ({ id: m.id, name: m.name }))
   }
-  if (can.renewCode) {
+  if (can.close) {
     dto.checkin = {
-      code: shift.checkin.code,
+      code: shift.checkin.expiresAt > now ? shift.checkin.code : '',
       expires: localTime(shift.checkin.expiresAt),
       expired: shift.checkin.expiresAt <= now,
     }

@@ -26,34 +26,43 @@ function demoContext(config, actorId, now) {
   }
 }
 
-const sample = [
-  [
+const sample = {
+  family_tour: [
     '漫步河口，寻找白鹭',
     '青屿湿地 · 南门木栈道',
     '沿着河岸寻找白鹭的足迹，观察潮水涨落时的湿地。请自备饮用水、防晒帽和望远镜，提前 10 分钟到达集合点。',
   ],
-  [
+  patrol: [
     '林间步道巡护',
     '松林步道 · 游客驿站',
     '分组巡查步道，记录沿途的物种与需要修复的设施。请穿防滑鞋，携带手套。',
   ],
-  [
+  lecture: [
     '星空下的自然笔记',
     '社区书屋 · 一楼报告厅',
     '从城市夜空到身边的夜行动物，分享一次夜间观察的经历。活动面向成人，请提前入场。',
   ],
-  [
+  training: [
     '新伙伴入门工作坊',
     '青屿社区 · 活动室',
     '一起熟悉活动分工、现场安全和服务记录。完成实操后，由负责人确认培训结果。',
   ],
-]
+}
 
 function seed(config, now) {
   let state = emptyState(config.team.key)
   const qualified = {}
   for (const key of Object.keys(config.team.qualifications)) qualified[key] = null
-  for (const person of [...people(config.team), { id: 'a', name: '江雨' }, { id: 'b', name: '向南' }]) {
+  const helpers = [
+    { id: 'a', name: '江雨' },
+    { id: 'b', name: '向南' },
+  ]
+  const highestMinimum = Math.max(...config.templates.map((t) => t.staff.minimum))
+  while (helpers.length < highestMinimum - 1) {
+    const n = helpers.length + 1
+    helpers.push({ id: 'helper' + n, name: '伙伴 ' + n })
+  }
+  for (const person of [...people(config.team), ...helpers]) {
     if (['guest', 'admin'].includes(person.id)) continue
     const id = person.id
     state.members.push({
@@ -82,19 +91,34 @@ function seed(config, now) {
     Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 8 * 3600000
   const first = midnight + (6 - local.getUTCDay() + 7 * (local.getUTCDay() >= 5 ? 1 : 0)) * day
   config.templates.forEach((tpl, i) => {
-    const example = sample[i]
+    const example = sample[tpl.id]
     const [title, location, note] = example || [tpl.name + '体验日', '活动中心', '请按时到达集合点。']
     const start = localTime(
       first + (Math.floor(i / 2) * 7 + (i % 2)) * day + [9.5, 8, 19, 14][i % 4] * 3600000,
     )
     const eventId = act('owner', 'create', { templateId: tpl.id, title, location, note, start })
     if (tpl.publication.review) act('admin', 'review', { eventId, accept: true })
-    const count = Math.min(2, Math.max(0, i === 0 ? tpl.staff.minimum - 1 : 1), tpl.staff.maximum || 2)
-    for (const userId of ['a', 'b'].slice(0, count)) {
+    // Leave one place to fill in the guided example, including custom minimums.
+    // Preload large rosters as fixtures to avoid hundreds of state copies on startup.
+    const count = Math.max(i === 0 ? 0 : 1, tpl.staff.minimum - 1)
+    if (count > 2) {
+      const shift = state.events[0].shift
+      for (const { id: userId } of helpers.slice(2, count)) {
+        shift.participants.push({
+          id: 'demo_' + eventId + '_' + userId,
+          userId,
+          at: now,
+          status: 'confirmed',
+          checkedAt: null,
+          outcome: null,
+        })
+      }
+    }
+    for (const { id: userId } of helpers.slice(0, Math.min(2, count))) {
       if (tpl.staff.signup === 'assigned') act('owner', 'assign', { userId, eventId })
       else {
         act(userId, 'enroll', { eventId })
-        if (tpl.staff.signup === 'review' && tpl.audience)
+        if (tpl.staff.signup === 'review' && (tpl.audience || tpl.staff.minimum > 1))
           act('owner', 'decide', { eventId, userId, accept: true })
       }
     }
