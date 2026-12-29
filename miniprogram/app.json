@@ -1,0 +1,14 @@
+{
+  "pages": ["pages/home/index", "pages/event/index", "pages/compose/index", "pages/members/index"],
+  "window": {
+    "navigationBarBackgroundColor": "#F7F9F6",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "VolunKit",
+    "backgroundColor": "#F7F9F6",
+    "backgroundTextStyle": "dark",
+    "enablePullDownRefresh": true
+  },
+  "sitemapLocation": "sitemap.json",
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents"
+}

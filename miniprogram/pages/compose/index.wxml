@@ -1,0 +1,31 @@
+<view class="page" style="{{theme}}">
+  <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
+  <form wx:elif="{{view.canCreate}}" bindsubmit="submit">
+    <view class="title-lg">{{editing?'修改活动':'发起活动'}}</view>
+    <view class="sub gap">时间按北京时间填写，活动创建后保留本场规则。</view>
+    <view class="warning" wx:if="{{editing}}">{{original.feedback}}</view>
+    <view class="panel space">
+      <view class="h2">活动信息</view>
+      <label class="field" wx:if="{{!editing}}">选择模板
+        <picker range="{{templates}}" range-key="name" bindchange="template"><view class="picker">{{template.name}} · v{{template.version}}</view></picker>
+      </label>
+      <label class="field">活动名称<input name="title" value="{{original.title}}" maxlength="48" placeholder="如 周末森林漫步"/></label>
+      <label class="field">集合地点<input name="location" value="{{original.location}}" maxlength="64" placeholder="具体到集合点"/></label>
+      <view class="row">
+        <label class="field grow">活动日期<picker mode="date" value="{{date}}" bindchange="date"><view class="picker">{{date || '选择日期'}}</view></picker></label>
+        <label class="field grow">开始时间<picker mode="time" value="{{time}}" bindchange="time"><view class="picker">{{time}}</view></picker></label>
+      </view>
+      <label class="field">活动说明<textarea name="note" value="{{original.note}}" maxlength="500" placeholder="介绍活动、准备事项和安全提醒"/></label>
+    </view>
+    <view class="panel" wx:if="{{!editing}}">
+      <view class="h2">本场参数</view>
+      <label class="field">计划时长（分钟）<input type="number" name="minutes" value="{{template.minutes}}"/></label>
+      <label class="field">{{template.staff.role}}最低人数<input type="number" name="minimum" value="{{template.staff.minimum}}"/></label>
+      <block wx:if="{{template.audience}}">
+        <label wx:if="{{template.audience.unit==='household'}}" class="field">儿童名额<input name="children" type="number" value="{{template.audience.capacity.children}}"/></label>
+        <label class="field">预约总人数上限<input name="people" type="number" value="{{template.audience.capacity.people || ''}}" placeholder="家庭预约可留空"/></label>
+      </block>
+    </view>
+    <button class="btn" form-type="submit" disabled="{{busy}}">{{editing || template.publication.review?'提交审批':'发布招募'}}</button>
+  </form>
+</view>

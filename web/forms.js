@@ -1,0 +1,191 @@
+const { html, icon, button, modal, site, dialog, error } = require('./base')
+const { createForm } = require('../client/present')
+const { localTime } = require('../core/validate')
+const { templates, team } = site.config
+
+function form(title, fields, submit, handler, wide = false) {
+  modal(
+    title,
+    html`<form>
+    <div class="fields">${fields}</div><div class="actions">
+      ${button('dismiss', '返回', 'light')}
+      <button type="submit" class="button primary">${submit}</button>
+    </div>
+  </form>`,
+    wide,
+  )
+  dialog.querySelector('form').onsubmit = (event) => {
+    event.preventDefault()
+    try {
+      handler(Object.fromEntries(new FormData(event.currentTarget)))
+    } catch (e) {
+      error(e.message)
+    }
+  }
+}
+function field(name, label, value = '', type = 'text', extra = '', full = true) {
+  return html`<label class="field ${full ? 'full' : ''}">${label}<input type="${type}" name="${name}" value="${value}" required ${extra}></label>`
+}
+function note(label, content = '') {
+  return html`<div class="small full">${label}${content}</div>`
+}
+
+function compose(editing, run) {
+  const next = localTime(Date.now() + 7 * 86400000).slice(0, 10)
+  const e = editing || {}
+  let tpl = editing ? null : templates[0]
+  form(
+    editing ? '修改申请' : '发起活动',
+    html`
+    ${!editing && html`<label class="field full">活动模板<select name="template">${templates.map((t) => html`<option value="${t.id}">${t.name} · v${t.version}</option>`)}</select></label>`}
+    ${field('title', '活动名称', e.title, 'text', html`maxlength="48" autofocus`)}
+    ${field('location', '集合地点', e.location, 'text', html`maxlength="64"`)}
+    ${field('date', '活动日期', e.date || next, 'date', '', false)}${field('time', '开始时间（北京时间）', e.start ? e.start.slice(11) : '09:30', 'time', '', false)}
+    <div id="parameters" class="fields full"></div>
+    <label class="field full">活动说明<textarea name="note" rows="3" maxlength="500" placeholder="请介绍活动安排与注意事项">${e.note}</textarea></label>
+    ${note('创建后将保存本场规则，后续修改模板不会影响本场。')}
+  `,
+    '提交审批',
+    (v) =>
+      run(editing ? 'resubmit' : 'create', createForm(tpl, v), editing ? '已重新提交' : '活动已创建'),
+    true,
+  )
+  if (editing) return
+  const picker = dialog.querySelector('[name="template"]')
+  function parameters() {
+    tpl = templates.find((t) => t.id === picker.value)
+    const a = tpl.audience
+    dialog.querySelector('#parameters').innerHTML = html`
+      ${field('minutes', '计划时长（分钟）', tpl.minutes, 'number', html`min="1" max="1440"`, false)}
+      ${field('minimum', tpl.staff.role + '最低人数', tpl.staff.minimum, 'number', html`min="1" max="${tpl.staff.maximum || 500}"`, false)}
+      ${a && a.unit === 'household' && field('children', '儿童名额', a.capacity.children, 'number', html`min="1" max="1000"`, false)}
+      ${a && html`<label class="field">预约总人数上限<input type="number" name="people" min="${a.unit === 'household' ? 2 : 1}" value="${a.capacity.people}" placeholder="可不设上限" ${a.unit === 'individual' ? html`required` : ''}></label>`}
+    `
+    dialog.querySelector('[type=submit]').textContent = tpl.publication.review ? '提交审批' : '发布招募'
+  }
+  picker.onchange = parameters
+  parameters()
+}
+
+function book(e, run) {
+  form(
+    e.unit + '预约',
+    html`<div class="note full">${e.title}<br>${e.when}<br>${e.spots}</div>
+    ${field('name', '预约称呼', '', 'text', html`maxlength="20" autofocus placeholder="请填写成人称呼"`)}
+    ${
+      e.isFamily &&
+      html`
+      ${field('adults', '成人数', 1, 'number', html`min="1"`, false)}
+      ${field('children', '儿童数', 1, 'number', html`min="1"`, false)}
+      ${note('按儿童人数占位，整户预约。若超过可预约人数，整笔申请不占用名额。')}`
+    }
+    ${note('仅用于活动组织，请勿填写儿童姓名、证件或联系方式。每个账号限约一次，签到开放前可自行取消。')}
+  `,
+    '提交预约',
+    (v) =>
+      run(
+        'book',
+        {
+          name: v.name,
+          adults: e.isFamily ? Number(v.adults) : 1,
+          children: e.isFamily ? Number(v.children) : 0,
+        },
+        '预约成功',
+      ),
+  )
+}
+
+function member(m, run) {
+  const roleKeys = ['owner', 'publisher']
+  form(
+    '管理成员',
+    html`
+    <div class="note full">${m.name} · ${m.statusLabel}<small>账号 ${m.id}</small></div>
+    <label class="field full">在册状态<select name="status"><option value="active">确认在册</option>
+    ${m.status === 'applying' ? html`<option value="declined">退回申请</option>` : html`<option value="suspended" ${m.status === 'suspended' ? html`selected` : ''}>暂停成员资格</option>`}</select></label>
+    <div class="full"><strong>角色权限</strong><div class="flex wrap">${roleKeys.map((key) => html`<label class="check"><input type="checkbox" name="role-${key}" ${m.roles.includes(key) ? html`checked` : ''}>${team.terms[key]}</label>`)}</div></div>
+    <div class="full"><strong>业务资质</strong><small>仅勾选已核实的项目，到期日期留空即为长期有效。</small></div>
+    ${Object.entries(team.qualifications).map(
+      ([key, label]) => html`
+      <label class="check"><input type="checkbox" name="qual-${key}" ${key in m.qualifications ? html`checked` : ''}>${label}</label>
+      <label class="field"><input name="until-${key}" aria-label="${label}有效至" type="date" value="${m.qualifications[key] ? localTime(m.qualifications[key]).slice(0, 10) : ''}"></label>`,
+    )}
+    ${note('资格变化可能导致岗位失效和预约暂停。暂停成员时将清除其角色与资质。')}
+  `,
+    '保存并生效',
+    (values) => {
+      const qualifications = {}
+      for (const key of Object.keys(team.qualifications)) {
+        if (!values['qual-' + key]) continue
+        const date = values['until-' + key]
+        qualifications[key] = date ? Date.parse(date + 'T23:59:59+08:00') : null
+      }
+      run(
+        'member',
+        {
+          userId: m.id,
+          status: values.status,
+          roles: roleKeys.filter((k) => values['role-' + k]),
+          qualifications,
+        },
+        '已更新成员',
+      )
+    },
+    true,
+  )
+}
+
+function enter(type, e, id, run) {
+  const person = e && e.roster && e.roster.find((row) => row.userId === id)
+  switch (type) {
+    case 'create':
+      return compose(null, run)
+    case 'resubmit':
+      return compose(e, run)
+    case 'apply':
+      return form(
+        '申请加入团队',
+        html`${field('name', '成员称呼', '', 'text', html`maxlength="20" autofocus`)}${note('团队管理员会看到你的称呼和内部账号标识，用于核验成员资格。')}`,
+        '提交申请',
+        (v) => run('apply', { name: v.name }, '申请已提交'),
+      )
+    case 'rejectEvent':
+      return form(
+        '退回活动申请',
+        field('reason', '修改建议', '', 'text', html`maxlength="160" autofocus`),
+        '退回修改',
+        (v) => run('review', { accept: false, reason: v.reason }, '已退回'),
+      )
+    case 'cancel':
+      return form(
+        '取消整场活动',
+        html`${field('reason', '取消原因', '', 'text', html`maxlength="160" autofocus`)}${note('本场全部报名将被取消，已报名人员会收到站内通知。')}`,
+        '确认取消整场',
+        (v) => run('cancel', { reason: v.reason }, '活动已取消'),
+      )
+    case 'book':
+      return book(e, run)
+    case 'checkin':
+      return form(
+        '现场签到',
+        html`${field('code', '签到码', '', 'text', html`inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autofocus placeholder="输入现场的 6 位签到码"`)}${note('请向现场负责人获取签到码，有效期 15 分钟。')}`,
+        '确认签到',
+        (v) => run('checkin', { code: v.code }, '已完成签到'),
+      )
+    case 'assign':
+      return form(
+        '指派' + e.role,
+        html`<label class="field full">符合条件的成员<select name="userId">${e.candidates.map((c) => html`<option value="${c.id}">${c.name}</option>`)}</select></label>`,
+        '确认指派',
+        (v) => run('assign', { userId: v.userId }, '已指派'),
+      )
+    case 'settle':
+      return form(
+        '核定服务时长',
+        html`<div class="note full">${person.name} · ${e.title}<br>${person.detail}</div>${field('minutes', '实际服务分钟', e.minutes, 'number', html`min="1" max="${e.minutes}" autofocus`)}${note('本场计划 ' + e.minutes + ' 分钟。请按实际情况填写，核定后不可重复入账。')}`,
+        '确认入账',
+        (v) => run('settle', { userId: id, minutes: Number(v.minutes) }, '服务时长已入账'),
+      )
+  }
+}
+module.exports = { enter, member }

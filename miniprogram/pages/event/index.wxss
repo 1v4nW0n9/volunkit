@@ -1,0 +1,29 @@
+.rail {
+  height: 14rpx;
+  background: #edf2ed;
+  border-radius: 22rpx;
+  overflow: hidden;
+  margin: 22rpx 0;
+}
+.bar {
+  background: var(--primary);
+  height: 100%;
+  border-radius: 22rpx;
+}
+.step {
+  font-size: 24rpx;
+  color: #527168;
+  padding: 8rpx 14rpx;
+  background: #f5f8f6;
+  border-radius: 14rpx;
+}
+.current {
+  color: var(--ink);
+  font-weight: 700;
+  background: var(--faint);
+}
+.code {
+  font-size: 66rpx;
+  letter-spacing: 10rpx;
+  margin: 12rpx 0;
+}

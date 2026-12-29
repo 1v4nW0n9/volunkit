@@ -13,7 +13,7 @@
     "build:cloud": "node tools/build.js --cloud",
     "test": "node --test --test-isolation=none tests/*.test.js",
     "test:ui": "playwright test",
-    "check:mini": "node tools/compile.js dist/miniprogram",
+    "check:mini": "node tools/compile.js dist/local/miniprogram",
     "check": "npm run test && npm run build && npm run check:mini",
     "format": "prettier --write ."
   },

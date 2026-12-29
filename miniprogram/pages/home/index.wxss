@@ -1,0 +1,82 @@
+.home {
+  padding-bottom: calc(180rpx + env(safe-area-inset-bottom));
+}
+.welcome {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--corner);
+}
+.welcome .hero {
+  height: 350rpx;
+}
+.banner {
+  position: absolute;
+  inset: 0;
+  top: auto;
+  color: white;
+  padding: 76rpx 30rpx 26rpx;
+  background: linear-gradient(transparent, rgba(8, 47, 38, 0.85));
+}
+.tagline {
+  font-size: 25rpx;
+  margin-top: 8rpx;
+}
+.event {
+  width: 100%;
+  text-align: left;
+  padding: 20rpx;
+  gap: 22rpx;
+}
+.thumbnail {
+  width: 166rpx;
+  height: 176rpx;
+  flex-shrink: 0;
+  border-radius: 22rpx;
+}
+.bottom {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  background: white;
+  border-top: 1rpx solid #e4ebe4;
+  padding: 18rpx 32rpx calc(18rpx + env(safe-area-inset-bottom));
+  box-shadow: 0 -4rpx 25rpx rgba(27, 61, 44, 0.04);
+}
+.nav {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10rpx;
+  position: relative;
+  height: 84rpx;
+  color: #57716b;
+}
+.nav.active {
+  color: var(--ink);
+  background: var(--faint);
+  border-radius: 100rpx;
+}
+.nav-mark {
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.nav-dot {
+  color: #fff;
+  background: #b34e2c;
+  font-size: 20rpx;
+  font-weight: 600;
+  line-height: 32rpx;
+  border-radius: 100rpx;
+  min-width: 32rpx;
+  padding: 0 6rpx;
+}
+.record {
+  background: linear-gradient(135deg, #fffdfa, #f6f7df);
+  border: 2rpx solid #e7dfbc;
+}

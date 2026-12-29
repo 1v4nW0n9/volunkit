@@ -1,0 +1,41 @@
+<view class="page" style="{{theme}}">
+  <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
+  <block wx:elif="{{view.me.admin}}">
+    <view class="panel" wx:if="{{!selected}}">
+      <view class="title">团队成员 · {{view.members.length}}</view>
+      <view class="sub gap">线下核实身份与资质后再授权。管理权限由云端单独维护。</view>
+      <view wx:for="{{view.members}}" wx:key="id" class="line">
+        <view class="grow">
+          <view class="strong">{{item.name}} · {{item.roleLabel}}</view>
+          <view class="sub">{{item.qualificationLabel}}</view>
+          <view class="tiny">账号 {{item.id}}</view>
+        </view>
+        <button wx:if="{{item.id!==view.me.id}}" class="soft small" data-id="{{item.id}}" bindtap="select">{{item.status==='applying'?'审核':'管理'}}</button>
+      </view>
+    </view>
+    <block wx:else>
+      <button class="link" bindtap="back">‹ 返回成员列表</button>
+      <view class="panel space">
+        <view class="title">{{selected.name}} · {{selected.statusLabel}}</view>
+        <view class="tiny">{{selected.id}}</view>
+        <view class="h2 section">角色权限</view>
+        <view wx:for="{{roles}}" wx:key="key" class="line">
+          <text>{{item.label}}</text><switch color="{{team.theme.primary}}" checked="{{item.checked}}" data-group="roles" data-index="{{index}}" bindchange="toggle"/>
+        </view>
+        <view class="h2 section">业务资质</view>
+        <view wx:for="{{certs}}" wx:key="key">
+          <view class="line">
+            <text>{{item.label}}</text><switch color="{{team.theme.primary}}" checked="{{item.checked}}" data-group="certs" data-index="{{index}}" bindchange="toggle"/>
+          </view>
+          <view class="row" wx:if="{{item.checked}}">
+            <picker class="grow" mode="date" value="{{item.date}}" data-index="{{index}}" bindchange="expiry"><view class="picker">{{item.date || '长期有效'}}</view></picker>
+            <button class="link" wx:if="{{item.date}}" data-index="{{index}}" bindtap="expiry">清除到期日</button>
+          </view>
+        </view>
+      </view>
+      <button class="btn" data-status="active" bindtap="update" disabled="{{busy}}">确认在册并保存</button>
+      <button wx:if="{{selected.status==='active'}}" class="negative space" data-status="suspended" bindtap="update">暂停成员资格</button>
+      <button wx:if="{{selected.status==='applying'}}" class="negative space" data-status="declined" bindtap="update">退回申请</button>
+    </block>
+  </block>
+</view>

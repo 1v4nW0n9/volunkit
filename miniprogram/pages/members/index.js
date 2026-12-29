@@ -1,0 +1,66 @@
+const { pageBase, ask } = require('../../ui')
+const app = getApp()
+
+Page({
+  ...pageBase(),
+  onView(view) {
+    if (!view.me.admin) return this.setData({ error: '需要管理权限' })
+    this.setData({ selected: null })
+  },
+  select(event) {
+    const selected = this.data.view.members.find((m) => m.id === event.currentTarget.dataset.id)
+    if (!selected || selected.id === this.data.view.me.id) return
+    const roles = ['owner', 'publisher'].map((key) => ({
+      key,
+      label: this.data.team.terms[key],
+      checked: selected.roles.includes(key),
+    }))
+    const certs = Object.entries(this.data.team.qualifications).map(([key, label]) => {
+      const until = selected.qualifications[key]
+      const date = until ? new Date(until + 8 * 3600000).toISOString().slice(0, 10) : ''
+      return { key, label, checked: until !== undefined, date }
+    })
+    this.setData({ selected, roles, certs })
+  },
+  back() {
+    this.setData({ selected: null })
+  },
+  toggle(event) {
+    const { group, index } = event.currentTarget.dataset
+    const checked = this.data[group][index].checked
+    this.setData({ [group + '[' + index + '].checked']: !checked })
+  },
+  expiry(event) {
+    this.setData({
+      ['certs[' + event.currentTarget.dataset.index + '].date']: event.detail
+        ? event.detail.value || ''
+        : '',
+    })
+  },
+  async update(event) {
+    const { selected, roles, certs } = this.data
+    const { status } = event.currentTarget.dataset
+    if (
+      !(await ask(
+        '确认变更',
+        '请核实 ' + selected.name + ' 的身份与在册状态。变更可能导致岗位失效和预约暂停。',
+      ))
+    )
+      return
+    const qualifications = {}
+    for (const cert of certs.filter((c) => c.checked)) {
+      qualifications[cert.key] = cert.date ? Date.parse(cert.date + 'T23:59:59+08:00') : null
+    }
+    await app.run(
+      this,
+      {
+        type: 'member',
+        userId: selected.id,
+        status,
+        roles: roles.filter((r) => r.checked).map((r) => r.key),
+        qualifications,
+      },
+      '已更新',
+    )
+  },
+})
