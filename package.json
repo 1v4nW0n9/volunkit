@@ -1,0 +1,28 @@
+{
+  "name": "volunkit",
+  "version": "0.2.0-dev",
+  "private": true,
+  "license": "MIT",
+  "description": "各团队独立部署的可配置志愿活动管理框架和微信小程序",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "init": "node tools/init.js",
+    "build": "node tools/build.js",
+    "build:cloud": "node tools/build.js --cloud",
+    "test": "node --test --test-isolation=none tests/*.test.js",
+    "test:ui": "playwright test",
+    "check:mini": "node tools/compile.js dist/miniprogram",
+    "check": "npm run test && npm run build && npm run check:mini",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@resvg/resvg-js": "2.6.2",
+    "axe-core": "4.14.1",
+    "esbuild": "0.28.2",
+    "miniprogram-compiler": "0.2.3",
+    "prettier": "3.10.3"
+  }
+}

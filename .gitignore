@@ -1,0 +1,27 @@
+# Team-specific deployments and generated artefacts
+/private/
+/dist/
+/.local/
+/artifacts/
+project.private.config.json
+.cloudbase/
+.env
+.env.*
+!.env.example
+*.local.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.log
+*.zip
+*.csv
+*.xlsx
+*.sqlite*
+node_modules/
+coverage/
+playwright-report/
+test-results/
+.DS_Store
+.vscode/
+.idea/

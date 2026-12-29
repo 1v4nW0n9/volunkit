@@ -1,0 +1,113 @@
+[
+  {
+    "id": "family_tour",
+    "version": 1,
+    "name": "亲子导赏",
+    "art": "estuary",
+    "minutes": 120,
+    "publication": {
+      "review": true
+    },
+    "staff": {
+      "role": "助教",
+      "minimum": 3,
+      "maximum": null,
+      "signup": "instant",
+      "requires": ["trained"]
+    },
+    "audience": {
+      "unit": "household",
+      "capacity": {
+        "children": 8,
+        "people": 16
+      }
+    },
+    "opening": {
+      "approvals": ["event_owner", "publisher"]
+    },
+    "settlement": {
+      "hours": "approved_minutes",
+      "grant": null
+    }
+  },
+  {
+    "id": "patrol",
+    "version": 1,
+    "name": "志愿巡护",
+    "art": "forest",
+    "minutes": 150,
+    "publication": {
+      "review": true
+    },
+    "staff": {
+      "role": "巡护员",
+      "minimum": 2,
+      "maximum": 12,
+      "signup": "instant",
+      "requires": ["trained"]
+    },
+    "audience": null,
+    "opening": {
+      "approvals": []
+    },
+    "settlement": {
+      "hours": "approved_minutes",
+      "grant": null
+    }
+  },
+  {
+    "id": "lecture",
+    "version": 1,
+    "name": "成人讲座",
+    "art": "night",
+    "minutes": 90,
+    "publication": {
+      "review": true
+    },
+    "staff": {
+      "role": "现场协助",
+      "minimum": 1,
+      "maximum": 4,
+      "signup": "review",
+      "requires": []
+    },
+    "audience": {
+      "unit": "individual",
+      "capacity": {
+        "people": 30
+      }
+    },
+    "opening": {
+      "approvals": ["event_owner"]
+    },
+    "settlement": {
+      "hours": "approved_minutes",
+      "grant": null
+    }
+  },
+  {
+    "id": "training",
+    "version": 1,
+    "name": "内部培训",
+    "art": "meadow",
+    "minutes": 120,
+    "publication": {
+      "review": true
+    },
+    "staff": {
+      "role": "学员",
+      "minimum": 1,
+      "maximum": 16,
+      "signup": "review",
+      "requires": []
+    },
+    "audience": null,
+    "opening": {
+      "approvals": []
+    },
+    "settlement": {
+      "hours": "none",
+      "grant": "trained"
+    }
+  }
+]

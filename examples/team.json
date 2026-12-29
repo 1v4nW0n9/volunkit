@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "key": "volunkit-demo",
+  "brand": {
+    "name": "VolunKit",
+    "team": "青屿志愿队",
+    "headline": "一起走进自然",
+    "tagline": "在每一次同行中，守护身边的自然。",
+    "logo": "sprout",
+    "cover": "estuary"
+  },
+  "theme": {
+    "primary": "#116654",
+    "accent": "#EF9F48",
+    "font": "sans",
+    "radius": 18,
+    "layout": "cover"
+  },
+  "terms": {
+    "owner": "领队",
+    "admin": "管理员",
+    "publisher": "转发人",
+    "member": "志愿者",
+    "household": "家庭",
+    "individual": "听众"
+  },
+  "navigation": {
+    "events": "活动",
+    "inbox": "消息",
+    "profile": "我的"
+  },
+  "inviteTitle": "邀你参加「{title}」",
+  "card": {
+    "name": "服务纪念卡",
+    "prefix": "VK"
+  },
+  "qualifications": {
+    "trained": "基础培训",
+    "first_aid": "急救培训"
+  }
+}

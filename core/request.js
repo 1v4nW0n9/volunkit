@@ -1,0 +1,62 @@
+const { keys, ensure, object } = require('./validate')
+const { execute } = require('./engine')
+const { project, serviceReport } = require('./view')
+
+const fields = {
+  create: ['templateId', 'title', 'location', 'note', 'start', 'overrides'],
+  resubmit: ['title', 'location', 'note', 'start'],
+  review: ['accept', 'reason'],
+  cancel: ['reason'],
+  enroll: [],
+  decide: ['userId', 'accept'],
+  assign: ['userId'],
+  withdraw: [],
+  confirm: [],
+  book: ['name', 'adults', 'children'],
+  release: [],
+  start: [],
+  renewCode: [],
+  checkin: ['code'],
+  settle: ['userId', 'minutes'],
+  grant: ['userId'],
+  close: [],
+  apply: ['name'],
+  member: ['userId', 'status', 'roles', 'qualifications'],
+  read: [],
+}
+
+// Protocol shared by the standalone simulator, the local app and CloudBase.
+function request(state, ctx, input) {
+  object(input, '请求')
+  const { type, token } = input
+  if (token !== undefined) ensure(typeof token === 'string' && token.length <= 96, 'INVALID', '无效邀请')
+  if (type === 'view') {
+    keys(input, ['type', 'token'], '查看')
+    return { state, reply: { ok: true, view: project(state, ctx, token) } }
+  }
+  if (type === 'report') {
+    keys(input, ['type'], '导出')
+    return { state, reply: { ok: true, csv: serviceReport(state, ctx) } }
+  }
+  ensure(
+    typeof type === 'string' && Object.prototype.hasOwnProperty.call(fields, type),
+    'UNKNOWN',
+    '不支持此操作',
+  )
+  keys(input, ['type', 'requestId', 'eventId', 'token', ...fields[type]], '操作')
+  for (const key of ['userId', 'eventId'])
+    if (key in input) {
+      ensure(
+        typeof input[key] === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(input[key]),
+        'INVALID',
+        '无效标识',
+      )
+    }
+  const outcome = execute(state, ctx, input)
+  return {
+    state: outcome.state,
+    reply: { ...outcome.result, replayed: outcome.replayed, view: project(outcome.state, ctx, token) },
+  }
+}
+
+module.exports = { request }

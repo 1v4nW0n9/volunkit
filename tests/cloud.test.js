@@ -1,0 +1,180 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { defaults, fixture, NOW } = require('./fixture')
+const { handler, accountId, MAX_BYTES } = require('../cloudfunctions/volunkit/service')
+const { copy } = require('../core/validate')
+const APPID = 'test-app'
+
+// Optimistic transactions: repeat a callback whenever another request committed
+// between read and write. An exception discards the uncommitted candidate.
+function cloudFixture(initial = null) {
+  let data = initial ? { appId: APPID, state: initial } : null,
+    version = 0,
+    retries = 0
+  const config = defaults()
+  let now = NOW
+  const doc = (value, set) => ({
+    collection(name) {
+      assert.equal(name, 'volunkit')
+      return {
+        doc(id) {
+          assert.equal(id, 'deployment')
+          return { get: async () => ({ data: copy(value) }), set: async (input) => set(input.data) }
+        },
+      }
+    },
+  })
+  const db = {
+    collection: (name) => doc(data).collection(name),
+    async runTransaction(work) {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const before = version
+        let write
+        const result = await work(
+          doc(data, (value) => {
+            write = value
+          }),
+        )
+        if (before !== version) {
+          retries++
+          continue
+        }
+        if (write) {
+          data = write
+          version++
+        }
+        return result
+      }
+      throw new Error('test transaction contention')
+    },
+  }
+  function call(id, input, appId = APPID) {
+    return handler({
+      db,
+      appId: APPID,
+      config,
+      adminIds: [accountId(APPID, 'operator')],
+      getContext: () => ({ APPID: appId, OPENID: id }),
+      clock: () => now,
+    })(input)
+  }
+  return {
+    call,
+    retries: () => retries,
+    data: () => data,
+    clock: (t) => {
+      now = t
+    },
+    db,
+  }
+}
+
+test('simultaneous households compete for the last place atomically', async () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token, 'first', { adults: 1, children: 7 })
+  const cloud = cloudFixture(f.state())
+  const replies = await Promise.all(
+    ['alice', 'beth'].map((id) =>
+      cloud.call(id, {
+        type: 'book',
+        eventId: f.family,
+        token,
+        name: id,
+        adults: 1,
+        children: 1,
+        requestId: 'booking-1',
+      }),
+    ),
+  )
+  assert.equal(cloud.retries(), 1)
+  assert.equal(replies.filter((r) => r.ok).length, 1)
+  assert.equal(replies.find((r) => !r.ok).code, 'FULL')
+  const saved = cloud.data().state.events.find((e) => e.id === f.family)
+  assert.equal(saved.shift.bookings.length, 2)
+  assert.equal(
+    saved.shift.bookings.reduce((sum, b) => sum + b.children, 0),
+    8,
+  )
+})
+
+test('cloud identity, owner powers, administrative review and idempotency never trust client fields', async () => {
+  const cloud = cloudFixture()
+  const call = cloud.call
+  assert.equal((await call('', { type: 'view' })).code, 'AUTH')
+  assert.equal((await call('guest', { type: 'view' }, 'wrong-app')).code, 'AUTH')
+  const real = 'real-open-id-placeholder'
+  const a = await call(real, { type: 'view' })
+  assert.equal(a.view.me.admin, false)
+  assert.equal((await call(real, { type: 'view', admin: true })).code, 'INVALID')
+  assert.equal((await call(real, { type: 'view', demo: true })).code, 'INVALID')
+  const body = { type: 'apply', name: '申请者', requestId: 'applying' }
+  const [first, second] = await Promise.all([call(real, body), call(real, body)])
+  assert.equal(first.ok, true)
+  assert.equal(second.replayed, true)
+  assert.ok(!JSON.stringify(cloud.data()).includes(real))
+  const member = {
+    type: 'member',
+    userId: a.view.me.id,
+    roles: ['owner'],
+    qualifications: { trained: null },
+    status: 'active',
+    requestId: 'activate',
+  }
+  assert.equal((await call(real, member)).code, 'FORBIDDEN')
+  assert.equal((await call('operator', member)).ok, true)
+  const form = {
+    type: 'create',
+    templateId: 'family_tour',
+    title: '家庭体验',
+    location: '中庭',
+    start: '2027-04-10 09:00',
+    requestId: 'create-1',
+    overrides: { minimum: 1 },
+  }
+  const { eventId } = await call(real, form)
+  assert.ok(eventId)
+  const review = { type: 'review', accept: true, eventId, requestId: 'review-1' }
+  assert.equal((await call(real, review)).code, 'FORBIDDEN')
+  assert.equal((await call('operator', review)).ok, true)
+  assert.equal((await call('worker', body)).ok, true)
+  await call('operator', {
+    ...member,
+    userId: accountId(APPID, 'worker'),
+    roles: [],
+    requestId: 'activate2',
+  })
+  const op = (type, user, fields = {}) =>
+    call(user, { type, eventId, requestId: 'request-' + type, ...fields })
+  assert.equal((await op('enroll', 'worker')).ok, true)
+  assert.equal((await op('start', real)).code, 'EARLY')
+  cloud.clock(Date.parse('2027-04-10T08:30:00+08:00'))
+  const result = await op('start', real)
+  const code = result.view.events[0].checkin.code
+  assert.match(code, /^\d{6}$/)
+  assert.equal((await call('worker', { type: 'view' })).view.events[0].checkin, undefined)
+  assert.equal((await op('checkin', 'worker', { code: '000000' })).code, 'WRONG_CODE')
+  assert.equal((await op('checkin', 'worker', { code, requestId: 'request-checkin-2' })).ok, true)
+})
+
+test('storage errors and deployment mismatches are fail-closed and redact internals', async () => {
+  const cloud = cloudFixture()
+  cloud.db.collection = () => {
+    throw new Error('sensitive database diagnostics')
+  }
+  const result = await cloud.call('someone', { type: 'view' })
+  assert.equal(result.code, 'STORAGE')
+  assert.ok(!JSON.stringify(result).includes('sensitive'))
+  const f = fixture()
+  const bad = { ...f.state(), teamKey: 'wrong' }
+  assert.equal((await cloudFixture(bad).call('worker', { type: 'view' })).code, 'DEPLOYMENT')
+})
+
+test('pilot size guard rejects before writing', async () => {
+  const f = fixture()
+  f.state().audit.push({ type: 'test', detail: 'x'.repeat(MAX_BYTES) })
+  const cloud = cloudFixture(f.state())
+  const result = await cloud.call('someone', { type: 'apply', name: '青禾', requestId: 'register' })
+  assert.equal(result.code, 'LIMIT')
+  assert.equal(cloud.data().state.revision, f.state().revision)
+})

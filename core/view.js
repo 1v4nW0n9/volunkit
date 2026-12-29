@@ -1,0 +1,194 @@
+const { checkContext, userFor } = require('./engine')
+const { copy, localTime, ensure } = require('./validate')
+const r = require('./rules')
+
+function roster(state, event) {
+  return event.shift.participants
+    .filter((p) => ['confirmed', 'pending'].includes(p.status))
+    .map((p) => ({
+      userId: p.userId,
+      name: r.memberOf(state, p.userId).name,
+      status: p.status,
+      checkedAt: p.checkedAt,
+      outcome: p.outcome ? { minutes: p.outcome.minutes || 0, grant: p.outcome.grant || '' } : null,
+    }))
+}
+
+function projectEvent(state, ctx, event, user, token) {
+  const { now } = ctx
+  const { stage, shift, rules: policy } = event
+  const status = r.status(state, event, now)
+  const own = r.hasRole(user, 'owner') && event.ownerId === user.id
+  const mine = r.participant(event, user.id)
+  const reservation = r.booking(event, user.id)
+  const invited = r.hasInvite(event, token)
+  const reason = r.reasonFor(() => r.checkStaff(state, event, user, now))
+  const mayBook = r.reasonFor(() => r.checkBooking(state, event, user, token, now))
+  const startReason = r.reasonFor(() => r.mayStart(state, event, ctx))
+  const can = {
+    review: user.admin && stage === 'pending' && user.id !== event.ownerId,
+    resubmit: own && stage === 'returned',
+    enroll: !reason,
+    withdraw: !!mine && stage === 'published',
+    assign: own && policy.staff.signup === 'assigned' && status.live && !status.staff.full,
+    confirm: r.canConfirm(event, user, status.opening),
+    book: !mayBook,
+    release: !!reservation && stage === 'published',
+    share: ['open', 'full'].includes(status.opening) && r.canShare(event, user),
+    start: own && !startReason,
+    renewCode: own && stage === 'running',
+    close: own && stage === 'running',
+    cancel: own && ['published', 'pending', 'returned'].includes(stage),
+    checkin:
+      stage === 'running' &&
+      !!mine &&
+      mine.status === 'confirmed' &&
+      mine.checkedAt === null &&
+      !r.eligibility(event, user, now),
+  }
+  const staffVisible = user.status === 'active' || user.admin || !!mine
+  const showRoster = own || user.admin
+  const dto = {
+    id: event.id,
+    title: event.title,
+    location: event.location,
+    note: event.note,
+    start: localTime(event.startsAt),
+    end: localTime(event.startsAt + policy.minutes * 60000),
+    stage,
+    feedback: event.feedback,
+    own,
+    invited,
+    can,
+    status,
+    template: policy.name,
+    version: policy.version,
+    art: policy.art,
+    audience: policy.audience,
+    minutes: policy.minutes,
+    myBooking: reservation
+      ? { name: reservation.name, adults: reservation.adults, children: reservation.children }
+      : null,
+    myParticipation: mine ? { status: mine.status, checkedAt: mine.checkedAt } : null,
+    staffVisible,
+    showRoster,
+  }
+  if (staffVisible) {
+    Object.assign(dto, {
+      ownerName: r.memberOf(state, event.ownerId).name,
+      role: policy.staff.role,
+      signup: policy.staff.signup,
+      requirements: policy.staff.requires.map((key) => event.qualificationNames[key]),
+      approvals: policy.opening.approvals,
+      confirmedSteps: shift.confirmations.length,
+      hourPolicy: policy.settlement.hours,
+      grantName: event.qualificationNames[policy.settlement.grant] || '',
+      enrollReason: reason,
+      startReason,
+      urgent: shift.paused && status.staff.missing > 0 && status.live,
+    })
+  } else {
+    delete status.staff
+    delete status.recruiting
+    if (!['open', 'full', 'closed'].includes(status.opening)) status.opening = 'paused'
+  }
+  if (can.share) dto.shareToken = shift.invite
+  if (showRoster) {
+    dto.roster = roster(state, event)
+    dto.reservations = shift.bookings
+      .filter((b) => b.status === 'confirmed')
+      .map((b) => ({
+        name: b.name,
+        adults: b.adults,
+        children: b.children,
+      }))
+  }
+  if (can.assign) {
+    dto.candidates = state.members
+      .filter((person) => !r.reasonFor(() => r.checkStaff(state, event, person, now, true)))
+      .map((m) => ({ id: m.id, name: m.name }))
+  }
+  if (can.renewCode) {
+    dto.checkin = {
+      code: shift.checkin.code,
+      expires: localTime(shift.checkin.expiresAt),
+      expired: shift.checkin.expiresAt <= now,
+    }
+  }
+  return dto
+}
+
+// Build a fresh allow-list projection. In particular never return the raw shift,
+// invitations for other events, audit trail, or other members' attendance codes.
+function project(state, ctx, token) {
+  checkContext(state, ctx)
+  const user = userFor(state, ctx)
+  const events = state.events
+    .filter((e) => r.canSee(e, user, token))
+    .sort((a, b) => a.startsAt - b.startsAt)
+    .map((e) => projectEvent(state, ctx, e, user, token))
+  const records = state.records
+    .filter((row) => row.userId === user.id)
+    .map(({ number, name, title, template, startsAt, minutes, cardName, approvedAt }) => ({
+      number,
+      name,
+      title,
+      template,
+      start: localTime(startsAt),
+      minutes,
+      cardName,
+      approved: localTime(approvedAt),
+    }))
+  const messages = state.messages
+    .filter((m) => m.to === user.id)
+    .map(({ id, at, title, body, read, eventId }) => ({
+      id,
+      time: localTime(at),
+      title,
+      body,
+      read,
+      eventId,
+    }))
+  const result = {
+    me: user,
+    events,
+    records,
+    messages,
+    unread: messages.filter((m) => !m.read).length,
+    totalMinutes: records.reduce((sum, row) => sum + row.minutes, 0),
+    canCreate: r.hasRole(user, 'owner'),
+    canApply: ['visitor', 'declined'].includes(user.status),
+  }
+  if (user.admin) result.members = state.members
+  return copy(result)
+}
+
+function serviceReport(state, ctx) {
+  checkContext(state, ctx)
+  ensure(ctx.admin, 'FORBIDDEN', '需要管理权限')
+  // Quoting alone does not prevent spreadsheet formula injection.
+  function cell(input) {
+    const value = String(input)
+    const safe = /^[\s]*[=@+\-\t\r\n]/.test(value) ? "'" + value : value
+    return '"' + safe.replace(/"/g, '""') + '"'
+  }
+  const data = state.records.map((row) => [
+    row.number,
+    row.name,
+    row.title,
+    row.template,
+    localTime(row.startsAt),
+    localTime(row.checkedAt),
+    row.minutes,
+    localTime(row.approvedAt),
+  ])
+  return (
+    '\uFEFF' +
+    [['编号', '成员', '活动', '分类', '开场时间', '签到时间', '核定分钟', '核定时间'], ...data]
+      .map((row) => row.map(cell).join(','))
+      .join('\r\n') +
+    '\r\n'
+  )
+}
+
+module.exports = { project, serviceReport }

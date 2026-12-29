@@ -1,0 +1,269 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { defaults, fixture } = require('./fixture')
+const { copy } = require('../core/validate')
+
+test('a guest has no public directory and cannot inspect a guessed event', () => {
+  const f = fixture()
+  assert.deepEqual(f.view('guest').events, [])
+  f.throws(() => f.act('guest', 'enroll'), 'NOT_FOUND')
+  f.throws(() => f.reserve('bogus'), 'NOT_FOUND')
+  assert.deepEqual(f.view('guest', 'bogus').events, [])
+})
+
+test('only active, qualified members can join irrespective of management permission', () => {
+  const f = fixture()
+  f.throws(() => f.act('newcomer', 'enroll'), 'INELIGIBLE')
+  f.throws(() => f.act('admin', 'enroll'), 'INELIGIBLE')
+  f.throws(() => f.act('owner', 'enroll'), 'INELIGIBLE')
+  f.act('member', 'enroll')
+  f.throws(() => f.act('member', 'enroll'), 'DUPLICATE')
+  f.act('publisher', 'enroll')
+  assert.equal(f.event().status.staff.confirmed, 4)
+  assert.equal(f.event().status.opening, 'event_owner')
+})
+
+test('two confirmations in order, restricted share capability and roster', () => {
+  const f = fixture()
+  f.throws(() => f.act('owner', 'confirm'), 'FORBIDDEN')
+  f.act('member', 'enroll')
+  f.throws(() => f.act('publisher', 'confirm'), 'FORBIDDEN')
+  f.act('owner', 'confirm')
+  assert.equal(f.event().status.opening, 'publisher')
+  assert.equal(f.event('publisher').shareToken, undefined)
+  f.act('publisher', 'confirm')
+  const token = f.event('publisher').shareToken
+  assert.ok(token)
+  for (const id of ['guest', 'member', 'owner', 'admin'])
+    assert.equal(f.event(id, f.family, token).shareToken, undefined)
+  const guest = f.event('guest', f.family, token)
+  assert.equal(guest.can.book, true)
+  for (const k of ['roster', 'reservations', 'checkin', 'ownerName', 'requirements', 'role'])
+    assert.equal(k in guest, false)
+  assert.equal(guest.status.staff, undefined)
+  assert.equal(f.view('guest', token).events.length, 1)
+  assert.equal(f.event('member').roster, undefined)
+  assert.equal(f.event().roster.length, 3)
+  f.throws(() => f.act('newcomer', 'book', { name: '甲', adults: 1, children: 1 }), 'INVITE')
+  f.throws(() => f.reserve(token, 'member'), 'CONFLICT')
+})
+
+test('one household per account, atomic reservation and release, participant notification', () => {
+  const f = fixture(),
+    token = f.open()
+  const { view } = f.reserve(token)
+  assert.equal(view.events[0].myBooking.children, 2)
+  f.throws(() => f.reserve(token), 'DUPLICATE')
+  assert.deepEqual(f.event().status.audience, {
+    count: 1,
+    adults: 1,
+    children: 2,
+    people: 3,
+    peopleLeft: 13,
+    childrenLeft: 6,
+    remaining: 6,
+    full: false,
+  })
+  f.throws(() => f.reserve(token, 'other', { adults: 1, children: 7 }), 'CHILD_CAPACITY')
+  f.throws(() => f.reserve(token, 'other', { adults: 13, children: 1 }), 'PEOPLE_CAPACITY')
+  f.act('guest', 'release')
+  assert.equal(f.event().status.audience.count, 0)
+  assert.equal(f.view('guest').events.length, 0)
+  assert.match(f.view('owner').messages[0].body, /释放 3 人/)
+  f.reserve(token)
+})
+
+test('invalid family sizes are rejected without touching counters', () => {
+  const f = fixture(),
+    token = f.open()
+  for (const value of [-1, 0, 1.5, '1', true, Infinity, null, [], {}]) {
+    f.throws(() => f.reserve(token, 'guest', { adults: value, children: 1 }), 'INVALID')
+    f.throws(() => f.reserve(token, 'guest', { adults: 1, children: value }), 'INVALID')
+  }
+})
+
+test('people limit also marks booking full when only one place remains', () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token, 'guest', { adults: 9, children: 6 })
+  assert.equal(f.event().status.opening, 'full')
+  assert.equal(f.event().status.audience.remaining, 0)
+  f.throws(() => f.reserve(token, 'other'), 'FULL')
+  f.act('guest', 'release')
+  assert.equal(f.event().status.opening, 'open')
+})
+
+test('dropping below minimum pauses new bookings, preserves prior guests, and reuses invitation only after reapproval', () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token)
+  f.act('member', 'withdraw')
+  assert.equal(f.event().status.opening, 'paused')
+  assert.equal(f.event().status.recruiting, 'urgent')
+  assert.equal(f.event().status.staff.missing, 1)
+  assert.equal(f.event('guest').myBooking.children, 2)
+  f.throws(() => f.reserve(token, 'second'), 'CLOSED')
+  f.throws(() => f.act('owner', 'start'), 'SHORTAGE')
+  f.act('member', 'enroll')
+  assert.equal(f.event().status.opening, 'event_owner')
+  f.act('owner', 'confirm')
+  f.throws(() => f.reserve(token, 'second'), 'CLOSED')
+  f.act('publisher', 'confirm')
+  assert.equal(f.event('publisher').shareToken, token)
+  f.reserve(token, 'second')
+  assert.equal(f.event().status.audience.count, 2)
+  f.act('publisher', 'enroll')
+  f.act('member', 'withdraw')
+  assert.equal(f.event().status.opening, 'open')
+})
+
+test('revocation preserves historical facts, removes invalid staffing and requires a fresh signup', () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token)
+  f.change('member', { qualifications: {} })
+  assert.equal(f.event().status.opening, 'paused')
+  assert.equal(f.event('member').myParticipation, null)
+  assert.equal(
+    f
+      .state()
+      .events.find((e) => e.id === f.family)
+      .shift.participants.at(-1).status,
+    'disqualified',
+  )
+  f.change('member', { qualifications: { trained: null } })
+  assert.equal(f.event().status.staff.confirmed, 2)
+  f.act('member', 'enroll')
+  assert.equal(f.event().status.opening, 'event_owner')
+})
+
+test('a qualification expiring before the scheduled end does not count', () => {
+  const f = fixture()
+  f.change('member', { qualifications: { trained: f.now() + 1000 } })
+  f.throws(() => f.act('member', 'enroll'), 'INELIGIBLE')
+  const e = f.state().events.find((row) => row.id === f.family)
+  f.change('member', { qualifications: { trained: e.startsAt + e.rules.minutes * 60000 } })
+  f.act('member', 'enroll')
+})
+
+test('cancellation notifies guests and staff, closes registrations and invalidates the invite', () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token)
+  f.throws(() => f.act('admin', 'cancel', { reason: '不便出行' }), 'FORBIDDEN')
+  f.act('owner', 'cancel', { reason: '天气变化' })
+  assert.equal(f.event().stage, 'cancelled')
+  assert.equal(f.event().status.audience.count, 0)
+  assert.equal(f.view('guest', token).events.length, 0)
+  for (const id of ['member', 'guest', 'a', 'b']) assert.match(f.view(id).messages[0].body, /天气变化/)
+  f.send('guest', 'read')
+  assert.equal(f.view('guest').unread, 0)
+  assert.ok(f.view('member').unread > 0)
+})
+
+test('owner starts attendance, codes are scoped, minutes require check-in and one authorized approval', () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token)
+  f.throws(() => f.act('publisher', 'start'), 'FORBIDDEN')
+  f.act('owner', 'start')
+  for (const id of ['member', 'guest', 'admin', 'publisher']) {
+    assert.ok(!JSON.stringify(f.view(id)).includes('628316'))
+  }
+  assert.equal(f.event().checkin.code, '628316')
+  f.throws(() => f.act('member', 'withdraw'), 'STAGE')
+  f.throws(() => f.act('guest', 'checkin', { code: '628316' }), 'FORBIDDEN')
+  f.throws(() => f.act('owner', 'settle', { userId: 'member', minutes: 100 }), 'ATTENDANCE')
+  f.act('member', 'checkin', { code: '628316' })
+  f.throws(() => f.act('member', 'checkin', { code: '628316' }), 'DUPLICATE')
+  assert.equal(f.view('member').totalMinutes, 0)
+  f.throws(() => f.act('member', 'settle', { userId: 'member', minutes: 90 }), 'FORBIDDEN')
+  f.throws(() => f.act('owner', 'settle', { userId: 'owner', minutes: 90 }), 'FORBIDDEN')
+  for (const minutes of [0, 121, 15.2])
+    f.throws(() => f.act('owner', 'settle', { userId: 'member', minutes }), 'INVALID')
+  f.act('owner', 'close')
+  f.act('owner', 'settle', { userId: 'member', minutes: 90 })
+  f.throws(() => f.act('owner', 'settle', { userId: 'member', minutes: 90 }), 'DUPLICATE')
+  f.change('member', { status: 'suspended' })
+  const result = f.view('member')
+  assert.equal(result.totalMinutes, 90)
+  assert.equal(result.records.length, 1)
+  assert.match(result.records[0].number, /^VK-[A-Z0-9]{6}/)
+  assert.equal(f.view('guest').records.length, 0)
+})
+
+test('invalid code attempts persist, retries do not double count, expiration and rotation', () => {
+  const f = fixture()
+  f.open()
+  f.act('owner', 'start')
+  for (let i = 0; i < 5; i++) {
+    const a = f.act('member', 'checkin', { code: '111111' }, f.family, 'wrongcode' + i)
+    assert.equal(a.ok, false)
+    assert.equal(a.code, 'WRONG_CODE')
+    assert.equal(
+      f.act('member', 'checkin', { code: '111111' }, f.family, 'wrongcode' + i).replayed,
+      true,
+    )
+  }
+  f.throws(() => f.act('member', 'checkin', { code: '628316' }), 'LOCKED')
+  f.tick(15 * 60000)
+  f.throws(() => f.act('a', 'checkin', { code: '628316' }), 'EXPIRED')
+  f.act('owner', 'renewCode')
+  f.act('member', 'checkin', { code: '628316' })
+  assert.ok(!JSON.stringify(f.state().audit).includes('111111'))
+})
+
+test('replays are idempotent and return a current projection', () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token, 'guest', undefined, 'booking-1')
+  const revision = f.state().revision
+  assert.equal(f.reserve(token, 'guest', undefined, 'booking-1').replayed, true)
+  assert.equal(f.state().revision, revision)
+  f.throws(() => f.act('guest', 'release', {}, f.family, 'booking-1'), 'REPLAY')
+  f.act('guest', 'release')
+  assert.equal(f.reserve(token, 'guest', undefined, 'booking-1').view.events[0].myBooking, null)
+})
+
+test('event approval, return with a reason, edit, resubmit and publish', () => {
+  const f = fixture()
+  const form = { title: '周日巡护', start: '2027-04-11 08:00', location: '东门' }
+  f.throws(() => f.send('member', 'create', { ...form, templateId: 'patrol' }), 'FORBIDDEN')
+  const id = f.send('owner', 'create', {
+    ...form,
+    templateId: 'patrol',
+    overrides: { minimum: 4, minutes: 80 },
+  }).eventId
+  assert.equal(f.event('member', id), undefined)
+  f.throws(() => f.act('admin', 'review', { accept: false }, id), 'INVALID')
+  f.act('admin', 'review', { accept: false, reason: '集合点需要确认' }, id)
+  assert.equal(f.event('owner', id).feedback, '集合点需要确认')
+  f.act('owner', 'resubmit', { ...form, location: '东门 1 号入口' }, id)
+  f.act('admin', 'review', { accept: true }, id)
+  const published = f.event('member', id)
+  assert.equal(published.location, '东门 1 号入口')
+  assert.equal(published.status.staff.minimum, 4)
+  assert.equal(published.minutes, 80)
+  f.throws(() => f.act('admin', 'review', { accept: true }, id), 'STAGE')
+})
+
+test('template mutations affect only new events and not the stored policy snapshot', () => {
+  const f = fixture()
+  const existing = copy(f.event())
+  Object.assign(f.config.templates[0].staff, { minimum: 5, signup: 'review' })
+  f.config.templates[0].version = 2
+  f.config.templates[0].audience.capacity.children = 12
+  f.config.templates[0].publication.review = false
+  assert.deepEqual(f.event(), existing)
+  const { eventId } = f.send('owner', 'create', {
+    templateId: 'family_tour',
+    title: '下一场',
+    location: '东门',
+    start: '2027-05-01 10:00',
+  })
+  const next = f.event('member', eventId)
+  assert.equal(next.status.staff.minimum, 5)
+  assert.equal(next.version, 2)
+  assert.equal(next.audience.capacity.children, 12)
+  assert.equal(next.stage, 'published')
+})

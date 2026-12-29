@@ -1,0 +1,9 @@
+{
+  "name": "volunkit-cloud",
+  "version": "0.2.0-dev",
+  "private": true,
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "4.0.3"
+  }
+}

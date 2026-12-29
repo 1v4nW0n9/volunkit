@@ -1,0 +1,7 @@
+private/
+dist/
+node_modules/
+**/package-lock.json
+tests/output/
+*.svg
+*.wxml
