@@ -10,6 +10,7 @@
   "scripts": {
     "init": "node tools/init.js",
     "build": "node tools/build.js",
+    "review": "node labs/reuse/build.js",
     "build:cloud": "node tools/build.js --cloud",
     "test": "node --test --test-isolation=none tests/*.test.js",
     "test:ui": "playwright test",

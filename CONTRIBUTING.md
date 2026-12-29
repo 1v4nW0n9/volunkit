@@ -4,7 +4,7 @@
 
 ## 开始开发
 
-建议安装 Node.js 24 LTS 和随附的 npm。首次安装依赖需要访问 npm 仓库。根目录与云函数各自拥有锁文件。
+建议安装 Node.js 24 LTS 和随附的 npm。首次安装依赖需要访问 npm 仓库。根目录、云函数和[可选的第三方实验](labs/reuse/README.md)各自拥有锁文件。
 
 ```sh
 npm ci
@@ -19,6 +19,7 @@ npm run test:ui
 | --------------------- | --------------------------------------------------------------------- |
 | `npm test`            | Node 测试，覆盖规则、云端事务模拟、独立构建和编译后的微信页面处理逻辑 |
 | `npm run build`       | 输出本地小程序和两个单文件网页                                        |
+| `npm run review`      | 单独生成使用内置示例的研究页 `dist/reuse.html`，无需安装实验依赖      |
 | `npm run check:mini`  | 编译 `dist/local/miniprogram` 中的 WXML 和 WXSS                       |
 | `npm run check`       | 顺序执行上述三步                                                      |
 | `npm run test:ui`     | Playwright 交互回归、配置导入导出、多宽度与基础无障碍检查             |
