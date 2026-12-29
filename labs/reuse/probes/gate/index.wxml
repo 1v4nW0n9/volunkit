@@ -1,0 +1,1 @@
+<view class="hint">{{role}} · {{missing > 0 ? '还缺 ' + missing + ' 人' : '已达标'}}</view>
