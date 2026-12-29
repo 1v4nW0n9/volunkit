@@ -56,7 +56,10 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
         ensure(data && data.appId === appId && data.state, 'DEPLOYMENT', '请检查云环境及应用绑定')
         return data.state
       }
-      if (input && ['view', 'report'].includes(input.type)) {
+      if (
+        input &&
+        ['view', 'report', 'projectExport', 'workspaceView', 'workspaceExport'].includes(input.type)
+      ) {
         const state = await load(doc(db))
         return withUsage(state, request(state, context(), input).reply)
       }

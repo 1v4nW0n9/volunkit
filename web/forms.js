@@ -1,4 +1,4 @@
-const { html, icon, button, modal, site, dialog, error } = require('./base')
+const { html, button, modal, site, dialog, error } = require('./base')
 const { createForm } = require('../client/present')
 const { localTime } = require('../core/validate')
 const { templates, team } = site.config
@@ -77,6 +77,10 @@ function book(e, run) {
       html`
       ${field('adults', '成人数', 1, 'number', html`min="1"`, false)}
       ${field('children', '儿童数', 1, 'number', html`min="1"`, false)}
+      <details class="full"><summary>代办与陪同（选填）</summary>
+       <label class="field">参加家庭代号<input name="beneficiary" maxlength="24" placeholder="留空沿用预约称呼"></label>
+       <label class="field">通知对象代号<input name="notify" maxlength="24"></label>
+       <label class="field">陪同确认人代号<input name="confirmer" maxlength="24"></label></details>
       ${note('按儿童人数占位，整户预约。若超过可预约人数，整笔申请不占用名额。')}`
     }
     ${note('仅用于活动组织，请勿填写儿童姓名、证件或联系方式。每个账号限约一次，签到开放前可自行取消。')}
@@ -87,6 +91,9 @@ function book(e, run) {
         'book',
         {
           name: v.name,
+          parties: e.isFamily
+            ? { requester: v.name, beneficiary: v.beneficiary, notify: v.notify, confirmer: v.confirmer }
+            : {},
           adults: e.isFamily ? Number(v.adults) : 1,
           children: e.isFamily ? Number(v.children) : 0,
         },
@@ -165,6 +172,14 @@ function enter(type, e, id, run) {
       )
     case 'book':
       return book(e, run)
+    case 'deliveryIssue':
+      return form(
+        '核对参与情况',
+        field('note', '请说明需要跟进的事项', '', 'text', html`maxlength="100" autofocus`),
+        '记录异常',
+        (v) =>
+          run('deliver', { bookingId: id, stage: 'issue', note: v.note, correct: true }, '已登记待跟进'),
+      )
     case 'checkin':
       return form(
         '现场签到',

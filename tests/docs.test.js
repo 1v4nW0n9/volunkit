@@ -10,6 +10,9 @@ const documents = [
   'README.md',
   'CONTRIBUTING.md',
   'SECURITY.md',
+  'docs/toolkit.md',
+  'docs/web.md',
+  'docs/roadmap.md',
   'docs/configuration.md',
   'docs/architecture.md',
   'docs/deploy.md',
@@ -20,7 +23,7 @@ test('repository documentation links resolve and command names match the package
   for (const name of documents) {
     const doc = read(name)
     for (const [, link] of doc.matchAll(/\]\(([^)]+)\)/g)) {
-      const [target] = link.split('#')
+      const [target] = link.split(/[?#]/)
       if (target.startsWith('https://') || !target) continue
       assert.ok(fs.existsSync(path.resolve(root, path.dirname(name), target)), name + ' → ' + link)
     }

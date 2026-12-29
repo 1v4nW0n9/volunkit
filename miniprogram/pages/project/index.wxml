@@ -1,0 +1,52 @@
+<view class="page" style="{{theme}}">
+  <view wx:if="{{error}}" class="panel">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
+  <block wx:elif="{{workspace.role==='admin'}}">
+    <view class="panel">
+      <view class="title">团队项目 · {{workspace.teamKey}}</view>
+      <block wx:if="{{!workspace.installed}}">
+        <view class="copy space">从离线工具或自建网页导出项目交接文件。仅迁入同一团队的配置和业务记录，成员权限在这里重新设置。</view>
+        <view class="sub gap">项目与已有活动共用 800 KiB 试点空间。完成迁入后，在微信端继续更新。</view>
+        <button class="btn space" bindtap="chooseFile" disabled="{{busy}}">选择项目文件</button>
+      </block>
+      <block wx:else>
+        <picker range="{{workspace.batches}}" range-key="name" bindchange="pickBatch">{{batch.name}} · 切换批次 ›</picker>
+        <view class="count space">{{batch.units}} {{batch.unit}}</view>
+        <view class="sub">{{batch.done}} / {{batch.ready}} 已完成 · {{batch.issues}} 待核对 · {{batch.waiting}} 候补</view>
+        <button class="soft space" bindtap="backup">导出完整项目 · 第 {{batch.revision}} 版</button>
+      </block>
+    </view>
+    <view wx:if="{{workspace.installed}}" class="panel">
+      <view class="title">按组开放任务</view>
+      <view class="sub gap">每人一次只负责一个分组。请先核对完整成员标识。</view>
+      <picker range="{{workspace.members}}" range-key="name" bindchange="pickMember">{{member.name||'选择成员'}} ›</picker>
+      <view wx:if="{{member}}" class="tiny">{{member.id}}</view>
+      <picker range="{{batch.areas}}" bindchange="pickArea">{{area||'选择分组'}} ›</picker>
+      <button class="btn space" disabled="{{!member||!area||busy}}" bindtap="grant">确认分工</button>
+      <block wx:for="{{workspace.grants}}" wx:key="userId">
+        <view class="space" wx:if="{{item.enabled}}">
+          <view class="between"><text>{{item.actor}} · {{item.area}}</text><button class="link" data-id="{{item.userId}}" bindtap="revoke">撤销</button></view>
+          <view class="tiny">批次 {{item.batchId}} · {{item.userId}}</view>
+        </view>
+      </block>
+    </view>
+  </block>
+  <block wx:elif="{{workspace.role==='worker'}}">
+    <view class="title-lg">{{workspace.name}}</view>
+    <view class="sub space">{{workspace.actor}} · {{workspace.area}} · 仅展示本人和可认领的任务</view>
+    <view wx:if="{{!workspace.rows.length}}" class="panel space">暂时没有可处理的任务</view>
+    <view class="panel space" wx:for="{{workspace.rows}}" wx:key="id">
+      <view class="between"><view class="title">{{item.resource}} × {{item.units}}</view><text class="tag">{{item.status}}</text></view>
+      <view wx:if="{{item.mine}}">
+        <view class="copy space">{{item.code}} · {{item.reference}} {{item.method}}</view>
+        <view class="sub">通知 {{item.notify||'现场核对'}} · 确认 {{item.confirmer||'现场核对'}}</view>
+        <view class="copy" wx:if="{{item.note}}">{{item.note}}</view>
+        <view class="actions" wx:if="{{item.stage!=='done'}}">
+          <button wx:if="{{item.stage!=='active'}}" class="soft small" data-id="{{item.id}}" data-stage="active" bindtap="task">开始</button>
+          <button class="soft small" data-id="{{item.id}}" data-stage="issue" bindtap="task">异常</button>
+          <button class="btn small" data-id="{{item.id}}" data-stage="done" bindtap="task">确认完成</button>
+        </view>
+      </view>
+      <button wx:else class="soft space" data-id="{{item.id}}" data-stage="claim" bindtap="task">认领任务</button>
+    </view>
+  </block>
+</view>

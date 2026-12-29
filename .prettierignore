@@ -1,5 +1,6 @@
 private/
 dist/
+start/
 node_modules/
 .local/
 artifacts/

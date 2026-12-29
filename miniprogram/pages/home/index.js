@@ -39,6 +39,9 @@ Page({
   members() {
     wx.navigateTo({ url: '/pages/members/index' })
   },
+  project() {
+    wx.navigateTo({ url: '/pages/project/index' })
+  },
   read() {
     return app.run(this, { type: 'read' }, '已全部标记为已读')
   },

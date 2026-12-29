@@ -58,9 +58,14 @@ function simulator(message = '') {
   const family = t.audience && t.audience.unit === 'household'
   const step = { event_owner: team.terms.owner, publisher: team.terms.publisher }[opening]
   const caption =
-    { none: '仅内部', open: '预约中', staffing: '待人员达标', full: '名额已满', paused: '暂停新增' }[
-      opening
-    ] || '待' + step + '确认'
+    {
+      none: '仅内部',
+      open: '预约中',
+      scheduled: '等待统一开放',
+      staffing: '待人员达标',
+      full: '名额已满',
+      paused: '暂停新增',
+    }[opening] || '待' + step + '确认'
   return html`<article class="panel simulation">
     <img alt="" src="${imageSrc(t.art)}">
     <div class="simulation-body stack">
@@ -164,6 +169,7 @@ function update(path, value) {
           ? { unit: value, capacity: { children: 8, people: 16 } }
           : { unit: value, capacity: { people: 30 } }
     tpl.opening.approvals = tpl.audience ? ['event_owner'] : []
+    if (!tpl.audience) delete tpl.opening.leadMinutes
     return true
   }
   if (path === 'settlement') {
@@ -172,6 +178,11 @@ function update(path, value) {
       grant: value === 'grant' ? Object.keys(draft.team.qualifications)[0] : null,
     }
     return true
+  }
+  if (path.endsWith('.opening.leadMinutes')) {
+    if (value === null) delete tpl.opening.leadMinutes
+    else tpl.opening.leadMinutes = value
+    return false
   }
   const parts = path.split('.')
   const last = parts.pop()
@@ -200,6 +211,7 @@ app.addEventListener('input', (event) => {
   if (field.type === 'number' || field.type === 'range') {
     const optional =
       path.endsWith('.maximum') ||
+      path.endsWith('.leadMinutes') ||
       (path.endsWith('.people') && draft.templates[active].audience.unit === 'household')
     value = optional && field.value === '' ? null : Number(field.value)
   }

@@ -172,6 +172,11 @@ function run(type, fields = {}, message = '已完成') {
     if (!['apply', 'member', 'read', 'create', 'report'].includes(type)) cmd.eventId = selected
     const reply = session.call(cmd)
     if (!reply.ok) return error(reply.message)
+    if (type === 'projectExport') {
+      download('VolunKit-活动交接.json', JSON.stringify(reply.project))
+      dialog.close()
+      return
+    }
     if (type === 'report') {
       download('volunkit-records.csv', reply.csv, 'text/csv')
       dialog.close()
@@ -302,6 +307,27 @@ function perform(action, id) {
       return forms.member(
         view.members.find((m) => m.id === id),
         send,
+      )
+    case 'attend': {
+      const b = e.reservations.find((b) => b.id === id)
+      return confirm(
+        '确认活动参与',
+        b.name + ' · 请先核对参与情况，预约人员不计志愿工时。',
+        '确认参与',
+        () =>
+          send(
+            'deliver',
+            { bookingId: id, stage: 'done', confirmedBy: b.parties.confirmer },
+            '已确认参与',
+          ),
+      )
+    }
+    case 'projectExport':
+      return confirm(
+        '导出活动交接',
+        '导出有效预约、岗位和核定分钟，可在协作工具包打开。演示数据仅供试用。',
+        '下载项目',
+        () => send('projectExport'),
       )
     case 'report':
       return confirm('导出内部记录', '包含成员称呼与服务时长。请仅与获授权人员共享。', '下载 CSV', () =>

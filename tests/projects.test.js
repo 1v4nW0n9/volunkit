@@ -1,0 +1,448 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { defaults, table, enabled } = require('../core/work/plan')
+const { create, change } = require('../core/work/project')
+const { inspect } = require('../core/work/inspect')
+const { restore, migrate, LEGACY } = require('../core/work/portable')
+const { suggest, ledger } = require('../core/work/shifts')
+const { scopedView, scopedChange } = require('../core/work/access')
+const { request } = require('../core/request')
+const { demoContext } = require('../demo/local')
+const { example } = require('../demo/projects')
+const scenes = require('../examples/projects.json')
+const team = require('../examples/team.json')
+const { NOW, fixture } = require('./fixture')
+const { copy, localTime } = require('../core/validate')
+const ctx = { now: NOW, actor: '窗口甲', pick: () => 0, code: () => 'auto-001' }
+const identity = {
+  id: 'project_trial',
+  title: '志愿服务',
+  team: team.brand.team,
+  teamKey: team.key,
+  color: team.theme.primary,
+}
+const project = (form = 'family', overrides = {}) =>
+  create({ ...identity, name: '第一批', plan: { ...defaults(form), ...overrides } }, ctx)
+const run = (p, type, fields = {}, by = ctx) => change(p, { type, batchId: 1, ...fields }, by)
+const add = (p, values, kind = 'demands') => run(p, 'add', { values, kind, source: 'desk' })
+const batch = (p) => p.batches[0]
+const view = (p) => inspect(batch(p))
+const household = (code, reference = code) => ({
+  code,
+  reference,
+  adults: '1',
+  children: '2',
+  area: '一组',
+})
+const sample = (n = 0) => example(scenes[n], team, identity.id, ctx)
+const throws = (fn, code) => assert.throws(fn, (e) => e.code === code)
+
+test('all scenes use one portable project format and optional modules stay optional', () => {
+  for (const [i, scene] of scenes.entries()) {
+    const p = sample(i),
+      b = batch(p)
+    assert.deepEqual(restore(JSON.parse(JSON.stringify(p))), p)
+    assert.equal('quantity' in table(b.plan, 'demands').fields, scene.plan.form === 'materials')
+    assert.equal(enabled(b.plan).includes('hours'), scene.plan.hours !== false)
+    const next = run(p, 'batch', {
+      name: '下一场',
+      plan: { ...defaults('individual'), hours: false, shifts: false },
+    })
+    assert.deepEqual(next.batches[0], b)
+    assert.deepEqual(enabled(next.batches[1].plan), ['demands'])
+    throws(() => run(next, 'add', { batchId: 2, kind: 'hours', source: 'desk', values: {} }), 'INVALID')
+  }
+})
+test('raw import, exceptions, accountable corrections, and reversible exclusions share a path', () => {
+  let p = sample(2)
+  const report = view(p)
+  assert.deepEqual(
+    [report.ready.length, report.units, report.issues.length, report.done, report.open],
+    [8, 11, 4, 1, 1],
+  )
+  assert.deepEqual(
+    report.resources.map((r) => r.units),
+    [5, 4, 2],
+  )
+  assert.deepEqual(
+    report.areas.map((a) => [a.name, a.units]),
+    [
+      ['1号楼', 4],
+      ['2号楼', 3],
+      ['3号楼', 3],
+      ['商务楼', 1],
+    ],
+  )
+  assert.equal(report.issues[0].line, 10)
+  assert.match(report.issues[0].errors.join(''), /楼栋/)
+  assert.equal(report.issues[0].area, '')
+  const row = report.issues[0]
+  p = run(p, 'edit', { kind: 'demands', id: row.id, values: { ...row.values, area: '商务楼' } })
+  assert.equal(batch(p).demands[8].original.area, '商务楼7层')
+  p = run(p, 'exclude', { kind: 'demands', id: 10, reason: '已确认重复' })
+  assert.deepEqual([view(p).ready.length, view(p).issues.length, view(p).units], [10, 1, 13])
+  p = run(p, 'restore', { kind: 'demands', id: 10 })
+  assert.equal(view(p).issues.length, 3)
+  assert.equal(restore(copy(p)).audit.length, 4)
+  assert.equal(view(p).ready.find((r) => r.id === 4).parties.confirmer, '邻里丙')
+})
+test('500 registrations with ten bad rows leave 490 actionable, and no accepted row is lost on failure', () => {
+  const rows = Array.from({ length: 500 }, (_, i) => ({
+    line: i + 2,
+    values: household(String(i), i % 50 === 0 ? '' : 'P' + i),
+  }))
+  const p = run(project(), 'import', { kind: 'demands', rows })
+  assert.deepEqual([view(p).ready.length, view(p).issues.length], [490, 10])
+  const active = run(p, 'progress', { id: 2, stage: 'done', confirmedBy: '陪同甲' })
+  throws(() => add(active, household('１')), 'IN_PROGRESS')
+  throws(() => run(active, 'edit', { kind: 'demands', id: 2, values: household('new') }), 'CORRECTION')
+  throws(() => run(active, 'progress', { id: 2, stage: 'pending' }), 'CORRECTION')
+  assert.equal(view(active).done, 1)
+  assert.equal(view(p).done, 0)
+})
+test('family, per-account, area and supply limits charge atomically, no overselling or ghost totals', () => {
+  let p = add(project('family', { limit: 5, children: 2 }), household('H1'))
+  p = add(p, household('H2'))
+  p = add(p, { ...household('H3'), children: '1' })
+  assert.equal(view(p).waiting.length, 2)
+  assert.equal(view(p).units, 3)
+  p = run(p, 'exclude', { kind: 'demands', id: 1, reason: '取消' })
+  assert.equal(view(p).ready[0].values.code, 'H2')
+  let q = project('materials', {
+    areas: [{ name: '1栋', limit: 3 }],
+    perAccount: 2,
+    resources: [
+      { name: '书包', limit: 2 },
+      { name: '文具', limit: 2 },
+    ],
+  })
+  const v = { code: 'A', reference: '1单元201室', area: '1栋', resource: '书包', quantity: '2' }
+  q = add(q, v)
+  q = add(q, { ...v, code: 'B', area: '1号楼', reference: '1-201', quantity: '1', resource: '文具' })
+  q = add(q, { ...v, code: 'C', reference: '202', quantity: '1', resource: '文具' })
+  q = add(q, { ...v, code: 'D', area: '2号楼' })
+  assert.deepEqual([view(q).units, view(q).waiting.length, view(q).issues.length], [3, 1, 1])
+})
+test('scheduled public intake trusts server time, separates roles and supports frozen lottery and priority', () => {
+  const who = { projectId: identity.id, batchId: 1, role: 'intake', actor: '登记入口' }
+  const fields = {
+    from: localTime(NOW),
+    until: localTime(NOW + 60000),
+    limit: 3,
+    roster: ['家乙'],
+    strategy: 'priority',
+  }
+  const p = project('family', fields)
+  const submit = {
+    type: 'submit',
+    values: {
+      reference: '家甲',
+      adults: '1',
+      children: '2',
+      requester: '代订甲',
+      notify: '亲友甲',
+      confirmer: '陪同乙',
+    },
+  }
+  const send = (now) => scopedChange(p, who, submit, { ...ctx, now })
+  throws(() => send(NOW - 1), 'WINDOW')
+  throws(() => send(NOW + 60000), 'WINDOW')
+  const a = send(NOW).project,
+    b = add(a, household('B', '家乙'))
+  assert.equal(view(b).waiting.length, 2)
+  assert.equal(view(b).lines[0].parties.confirmer, '陪同乙')
+  assert.doesNotMatch(JSON.stringify(scopedView(b, who, NOW)), /家乙|家甲|代订|亲友甲/)
+  throws(() => run(b, 'allocate'), 'WINDOW')
+  const after = { ...ctx, now: NOW + 60000 }
+  const priority = run(b, 'allocate', {}, after)
+  assert.equal(view(priority).ready[0].id, 2)
+  let lottery = project('family', { ...fields, roster: [], strategy: 'lottery' })
+  for (const id of ['A', 'B', 'C']) lottery = add(lottery, household(id))
+  lottery = run(lottery, 'allocate', {}, after)
+  assert.equal(view(lottery).ready[0].id, 2)
+  assert.deepEqual(restore(copy(lottery)), lottery)
+  throws(() => run(lottery, 'allocate', {}, after), 'ORDER')
+  throws(() => add(lottery, household('D')), 'CLOSED')
+  throws(() => run(p, 'add', { kind: 'demands', source: 'phone', values: {} }), 'CONSENT')
+})
+
+test('scheduling uses availability, qualification and overlap, and only approved attendance counts', () => {
+  let p = project('individual')
+  for (const [code, skills, from] of [
+    ['甲', '急救', ''],
+    ['乙', '', ''],
+    ['丙', '急救', '2027-04-06 13:00'],
+  ]) {
+    p = add(p, { code, name: code + '号', skills, from }, 'volunteers')
+  }
+  const shift = {
+    role: '保障',
+    area: '一组',
+    requires: '急救',
+    start: localTime(NOW),
+    minutes: 120,
+    minimum: 1,
+    maximum: 2,
+  }
+  p = run(p, 'addShift', { shift })
+  p = run(p, 'addShift', { shift: { ...shift, start: localTime(NOW + 3600000) } })
+  assert.deepEqual(suggest(batch(p)).additions, [{ person: 1, shift: 1 }])
+  p = run(p, 'schedule')
+  const target = { shiftId: 1, person: 1, minutes: 105 }
+  throws(() => run(p, 'assignShift', { shiftId: 2, person: 1 }), 'SHIFT')
+  throws(() => run(p, 'approve', target), 'ATTENDANCE')
+  p = run(p, 'checkin', { person: 1, shiftId: 1 })
+  assert.equal(ledger(batch(p)).minutes, 0)
+  throws(() => run(p, 'approve', target, { ...ctx, actor: '甲号' }), 'FORBIDDEN')
+  p = run(p, 'approve', target)
+  throws(() => run(p, 'approve', target), 'DUPLICATE')
+  const record = {
+    code: 'OLD',
+    member: '甲',
+    checkin: localTime(NOW - 86400000),
+    minutes: '15',
+    reviewer: '乙',
+  }
+  p = add(p, record, 'hours')
+  p = add(p, { ...record, code: '未审核', member: '戊', minutes: '' }, 'hours')
+  p = add(p, { ...record, code: 'S1-1', member: '丙' }, 'hours')
+  p = add(p, { ...record, code: '误录', checkin: localTime(NOW) }, 'hours')
+  p = add(p, { ...record, code: '双录', member: '丁' }, 'hours')
+  p = add(p, { ...record, code: '双录2', member: '丁' }, 'hours')
+  assert.deepEqual(ledger(batch(p)).persons, [{ name: '甲', count: 2, minutes: 120 }])
+  assert.equal(inspect(batch(p), 'hours').issues.length, 5)
+  assert.deepEqual(restore(copy(p)), p)
+})
+test('untrusted backups and unexpected data versions fail closed, prototype handoffs migrate', () => {
+  const legacy = {
+    format: LEGACY,
+    batch: '旧交接',
+    events: ['首批记录'],
+    rows: scenes[2].rows.map((r, i) => ({
+      x: r.slice(0, 6),
+      src: i + 2,
+      state: [3, 1, 0, 2][i] || 0,
+      off: i === 9,
+    })),
+  }
+  const p = migrate(legacy, identity, ctx)
+  assert.deepEqual(
+    [view(p).done, view(p).open, view(p).removed.length, view(p).issues.length],
+    [1, 1, 1, 2],
+  )
+  assert.deepEqual(restore(copy(p)).legacyEvents, ['首批记录'])
+  throws(() => restore({ ...p, format: 'future' }), 'FORMAT')
+  throws(() => restore({ ...p, roles: ['admin'] }), 'INVALID')
+  throws(() => restore({ ...p, audit: [] }), 'FORMAT')
+  const broken = copy(p)
+  broken.batches[0].demands[0].task.delivery = null
+  throws(() => restore(broken), 'RESULT')
+  assert.throws(() => restore({ ...p, batches: [{ ...batch(p), order: [1, 1] }] }))
+})
+test('the event engine and portable project agree on capacity, roles, receipts and approved minutes', () => {
+  const f = fixture()
+  const token = f.open()
+  const as = (actor, cmd) => request(f.state(), demoContext(f.config, actor, f.now()), cmd).reply
+  const get = (actor) => as(actor, { type: 'projectExport', eventId: f.family }).project
+  f.act('guest', 'book', {
+    name: '甲',
+    parties: { beneficiary: '家庭乙', notify: '亲友丙', confirmer: '陪同丁' },
+    token,
+    adults: 1,
+    children: 2,
+  })
+  assert.doesNotMatch(JSON.stringify(f.view('member')), /亲友丙|陪同丁/)
+  throws(() => get('member'), 'FORBIDDEN')
+  f.act('owner', 'start')
+  const bookingId = f.event().reservations[0].id
+  throws(() => f.act('guest', 'deliver', { bookingId, stage: 'done' }), 'FORBIDDEN')
+  f.act('owner', 'deliver', { bookingId, stage: 'issue', note: '等候入场' })
+  f.act('owner', 'deliver', { bookingId, stage: 'done', confirmedBy: '陪同丁' })
+  f.act('member', 'checkin', { code: '628316' })
+  f.act('owner', 'settle', { userId: 'member', minutes: 105 })
+  const p = get('owner'),
+    report = view(p)
+  assert.equal(report.units, f.event().status.audience.people)
+  assert.equal(report.done, 1)
+  assert.equal(report.ready[0].parties.notify, '亲友丙')
+  assert.equal(ledger(batch(p)).minutes, 105)
+  assert.doesNotMatch(JSON.stringify(p), /628316|shareToken|actorId|adminIds|qualifications/)
+  assert.equal(JSON.stringify(p).includes(token), false)
+  assert.equal(f.event('guest').myBooking.stage, 'done')
+})
+test('scheduled activity rules allow advance sharing without early reservations', () => {
+  const config = fixture().config
+  config.templates[0].opening.leadMinutes = 60
+  const f = fixture(config),
+    token = f.open()
+  assert.ok(token)
+  assert.equal(f.event('guest', f.family, token).status.opening, 'scheduled')
+  f.throws(() => f.reserve(token), 'CLOSED')
+  f.tick(f.state().events.find((e) => e.id === f.family).startsAt - f.now() - 3600000)
+  f.reserve(token)
+})
+test('offline → web → WeChat → offline retains project identity, protects private fields and rechecks every grant', () => {
+  const p = add(add(project(), { ...household('A', '第一户'), requester: '代订甲' }), {
+    ...household('B', '第二户'),
+    area: '二组',
+  })
+  const grant = { role: 'worker', projectId: p.id, batchId: 1, area: '一组', actor: '登记岗' }
+  assert.doesNotMatch(JSON.stringify(scopedView(p, grant, NOW)), /第一户|第二户|代订甲/)
+  throws(() => scopedChange(p, grant, { type: 'claim', id: 2 }, ctx), 'ACCESS')
+  const active = scopedChange(p, grant, { type: 'claim', id: 1 }, ctx).project
+  assert.match(JSON.stringify(scopedView(active, grant, NOW)), /第一户/)
+  assert.doesNotMatch(JSON.stringify(scopedView(active, grant, NOW)), /第二户|代订甲/)
+  const web = scopedChange(active, grant, { type: 'progress', id: 1, stage: 'done' }, ctx).project
+  const f = fixture()
+  let state = f.state(),
+    seq = 0
+  function send(actor, type, fields = {}, key) {
+    const input = { type, ...fields }
+    if (!['workspaceView', 'workspaceExport'].includes(type))
+      input.requestId = key || 'action_id_' + ++seq
+    const result = request(state, demoContext(f.config, actor, NOW), input)
+    state = result.state
+    return result.reply
+  }
+  throws(() => send('owner', 'workspaceInstall', { project: web }), 'FORBIDDEN')
+  throws(
+    () => send('admin', 'workspaceInstall', { project: { ...web, teamKey: 'other' } }),
+    'DEPLOYMENT',
+  )
+  send('admin', 'workspaceInstall', { project: copy(web) })
+  send('admin', 'workspaceGrant', { userId: 'publisher', area: '一组', actor: '登记岗', batchId: 1 })
+  assert.equal(send('publisher', 'workspaceView').workspace.rows[0].stage, 'done')
+  throws(
+    () =>
+      send('admin', 'workspaceGrant', { userId: 'member', area: '一组', actor: '登记岗', batchId: 1 }),
+    'DUPLICATE',
+  )
+  throws(() => send('admin', 'workspaceInstall', { project: web }), 'EXISTS')
+  throws(() => send('member', 'workspaceView'), 'FORBIDDEN')
+  send('admin', 'workspaceGrant', { userId: 'member', batchId: 1, area: '二组' })
+  const act = (id, revision, key) =>
+    send('member', 'workspaceAct', { revision, operation: { type: 'claim', id } }, key)
+  throws(() => act(1, web.revision), 'ACCESS')
+  const reply = act(2, web.revision, 'unique_key')
+  assert.deepEqual(
+    reply.workspace.rows.map((r) => r.reference),
+    ['第二户'],
+  )
+  assert.equal(act(2, web.revision, 'unique_key').replayed, true)
+  throws(() => act(2, web.revision), 'STALE')
+  send('member', 'workspaceAct', {
+    revision: reply.workspace.revision,
+    operation: { type: 'progress', id: 2, stage: 'done' },
+  })
+  send('admin', 'workspaceGrant', { userId: 'member', area: '' })
+  throws(() => send('member', 'workspaceView'), 'FORBIDDEN')
+  throws(() => send('member', 'workspaceExport'), 'FORBIDDEN')
+  const saved = restore(send('admin', 'workspaceExport').project)
+  assert.equal(saved.id, p.id)
+  assert.equal(view(saved).done, 2)
+  assert.deepEqual(batch(saved).plan, batch(p).plan)
+  assert.equal(state.records.length, 0)
+  // Membership reinstatement must not silently restore access to old tasks.
+  for (const status of ['suspended', 'active']) {
+    send('admin', 'member', { userId: 'publisher', status, roles: [], qualifications: {} })
+    throws(() => send('publisher', 'workspaceView'), 'FORBIDDEN')
+  }
+})
+
+test('supplies can be requested for an arbitrary service point without any residential data', () => {
+  const plan = {
+    resources: [{ name: '教具', limit: 5 }],
+    roster: ['河口学校'],
+    shifts: false,
+    hours: false,
+  }
+  const p = project('resources', plan)
+  const details = {
+    reference: '青少年中心',
+    area: '河口集合点',
+    beneficiary: '河口学校',
+    requester: '教研组',
+    quantity: '4',
+    resource: '教具',
+  }
+  const q = add(add(p, { ...details, code: 'R01' }), { ...details, code: 'R02', quantity: '2' })
+  assert.deepEqual([view(q).units, view(q).waiting.length], [4, 1])
+  assert.equal(view(q).areas[0].name, details.area)
+  assert.equal(view(q).ready[0].parties.notify, '河口学校')
+  assert.equal(view(q).ready[0].values.reference, '青少年中心')
+  assert.deepEqual(restore(copy(q)), q)
+})
+
+test('equivalent area spellings share one quota, execution group and printed label, retaining originals', () => {
+  let p = project('individual', { areas: [{ name: 'A组', limit: 2 }] })
+  for (const [code, area] of [
+    ['1', 'a组'],
+    ['2', 'Ａ组'],
+    ['3', 'A组'],
+  ])
+    p = add(p, { code, area, reference: '成员' + code })
+  assert.deepEqual(
+    view(p).areas.map((a) => [a.name, a.units]),
+    [['A组', 2]],
+  )
+  assert.equal(view(p).waiting.length, 1)
+  assert.equal(view(p).lines[1].values.area, 'Ａ组')
+  const v = scopedView(
+    p,
+    { projectId: p.id, role: 'worker', batchId: 1, area: 'A组', actor: '志愿者' },
+    NOW,
+  )
+  assert.equal(v.rows.length, 2)
+  assert.equal(
+    v.rows.some((r) => r.reference),
+    false,
+  )
+})
+test('excluded applicants cannot re-enter a frozen draw and displace the promoted household', () => {
+  const cmd = { id: 1, kind: 'demands', reason: '登记内容无效' }
+  const p = project('family', {
+    strategy: 'priority',
+    roster: ['家甲'],
+    until: localTime(NOW),
+    limit: 3,
+  })
+  const q = run(add(add(p, household('1', '家甲')), household('2', '家乙')), 'allocate')
+  assert.equal(view(q).ready[0].id, 1)
+  const promoted = run(q, 'exclude', cmd)
+  assert.equal(view(promoted).ready[0].id, 2)
+  throws(() => run(promoted, 'restore', cmd), 'CLOSED')
+  assert.deepEqual(restore(copy(promoted)), promoted)
+})
+
+test('optional roles, corrected shifts and reversed approval remain auditable without duplicated minutes', () => {
+  let p = add(project(), { code: 'V1', name: '小麦', skills: '基础培训' }, 'volunteers')
+  const shift = {
+    role: '摄影',
+    area: '',
+    start: localTime(NOW),
+    minutes: 120,
+    requires: '',
+    minimum: 0,
+    maximum: 2,
+  }
+  const target = { shiftId: 1, person: 1 }
+  p = run(p, 'addShift', { shift })
+  assert.deepEqual(suggest(batch(p)).additions, [])
+  p = run(p, 'assignShift', target)
+  throws(() => run(p, 'editShift', { ...target, shift: { ...shift, requires: '急救' } }), 'SHIFT')
+  p = run(p, 'editShift', { ...target, shift: { ...shift, requires: '基础培训', role: '场务' } })
+  p = run(p, 'checkin', target)
+  throws(() => run(p, 'editShift', { ...target, shift }), 'ATTENDANCE')
+  p = run(p, 'approve', { ...target, minutes: 120 })
+  throws(() => run(p, 'correctAttendance', target), 'TEXT')
+  p = run(p, 'correctAttendance', { ...target, reason: '漏扣休息时间' })
+  assert.equal(ledger(batch(p)).minutes, 0)
+  assert.match(p.audit.at(-1).message, /撤回核定 120 分钟.*漏扣休息时间/)
+  p = run(p, 'approve', { ...target, minutes: 105 })
+  assert.equal(ledger(batch(p)).minutes, 105)
+  p = run(p, 'correctAttendance', { ...target, reason: '误签' })
+  p = run(p, 'correctAttendance', { ...target, reason: '误签' })
+  assert.equal(batch(p).shifts[0].slots[0].checkedAt, null)
+  assert.deepEqual(restore(copy(p)), p)
+  throws(() => restore({ ...p, batches: [{ ...batch(p), shifts: [null] }] }), 'INVALID')
+})

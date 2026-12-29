@@ -1,6 +1,7 @@
 const { ensure, copy, text, integer, oneOf, bool, object, parseTime } = require('./validate')
 const rules = require('./rules')
 const { snapshot } = require('./config')
+const service = require('./service')
 
 function emptyState(teamKey) {
   return {
@@ -133,6 +134,10 @@ function manageMember(state, ctx, cmd, user) {
   }
   if (cmd.status === 'declined') ensure(target.status === 'applying', 'STAGE', '只能退回待审核的申请')
   target.status = cmd.status
+  if (target.status !== 'active') {
+    const grant = state.workspace?.grants.find((g) => g.userId === target.id)
+    if (grant) grant.enabled = false
+  }
   target.roles = cmd.status === 'active' ? [...cmd.roles] : []
   target.qualifications = cmd.status === 'active' ? copy(cmd.qualifications) : {}
   notify(
@@ -293,6 +298,22 @@ function recruit(state, ctx, cmd, user, event) {
 }
 
 function reserve(state, ctx, cmd, user, event) {
+  if (cmd.type === 'deliver') {
+    requireOwner(event, user)
+    ensure(event.stage === 'running', 'STAGE', '请在活动进行中核对参与情况')
+    const row = event.shift.bookings.find((b) => b.id === cmd.bookingId && b.status === 'confirmed')
+    ensure(row, 'NOT_FOUND', '没有这笔有效预约')
+    oneOf(cmd.stage, ['issue', 'done'], '参与结果')
+    row.task = service.progress(row.task || service.newTask(), cmd, { actor: user.name, now: ctx.now })
+    notify(
+      state,
+      ctx,
+      row.userId,
+      event,
+      cmd.stage === 'done' ? '本次参与已确认。' : '参与情况待核对，请联系负责人。',
+    )
+    return
+  }
   if (cmd.type === 'confirm') {
     const step = rules.status(state, event, ctx.now).opening
     ensure(rules.canConfirm(event, user, step), 'FORBIDDEN', '当前人员配备或确认顺序不允许此操作')
@@ -322,6 +343,8 @@ function reserve(state, ctx, cmd, user, event) {
     id: nextId(state, 'b'),
     userId: user.id,
     name,
+    parties: service.parties(cmd.parties, name),
+    task: service.newTask(),
     ...counts,
     status: 'confirmed',
     at: ctx.now,
@@ -405,7 +428,13 @@ function settle(state, ctx, cmd, user, event) {
     return
   }
   ensure(policy.hours === 'approved_minutes', 'POLICY', '本场不计服务工时')
-  const minutes = integer(cmd.minutes, '实际服务分钟', 1, event.rules.minutes)
+  const minutes = service.approvedMinutes({
+    checkedAt: p.checkedAt,
+    member: p.userId,
+    approvedBy: user.id,
+    minutes: cmd.minutes,
+    maximum: event.rules.minutes,
+  })
   const id = nextId(state, 'r')
   p.outcome = { ...base, minutes, recordId: id }
   const { prefix, name } = ctx.config.team.card
@@ -440,6 +469,7 @@ const handlers = {
   withdraw: recruit,
   confirm: reserve,
   book: reserve,
+  deliver: reserve,
   release: reserve,
   start: attendance,
   renewCode: attendance,

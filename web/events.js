@@ -131,9 +131,22 @@ function roster(e) {
   ${
     e.audience &&
     html`<section class="block"><div class="flex between wrap"><h3>预约名单</h3><span class="small">${e.audienceCount}</span></div>
-    ${e.reservations.map((b) => html`<div class="list-row flex between"><span>${b.name}</span><small>${e.isFamily ? b.adults + ' 位成人 · ' + b.children + ' 位儿童' : '1 人'}</small></div>`)}
+    ${e.reservations.map(
+      (b) => html`<div class="list-row flex wrap">
+      <div class="grow">${b.name}<small>${e.isFamily ? b.adults + ' 位成人 · ' + b.children + ' 位儿童' : '1 人'}</small>
+      ${e.isFamily && html`<small>参与 ${b.parties.beneficiary} · 通知 ${b.parties.notify} · 确认 ${b.parties.confirmer}</small>`}
+      ${b.task.delivery && html`<small>${b.task.stage === 'done' ? '已确认参与' : '待跟进'} ${b.task.delivery.note}</small>`}</div>
+      ${
+        e.own &&
+        e.stage === 'running' &&
+        html`${button('deliveryIssue', '待跟进', 'mini light', '', b.id)}
+        ${b.task.stage !== 'done' && button('attend', '确认参与', 'mini soft', 'check', b.id)}`
+      }
+    </div>`,
+    )}
   </section>`
-  }`
+  }
+  ${button('projectExport', '交接至 VolunKit 项目', 'light mini', 'download')}`
 }
 
 function detail(e) {

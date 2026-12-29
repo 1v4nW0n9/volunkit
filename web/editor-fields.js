@@ -167,7 +167,8 @@ function templateEditor(config, active) {
     }
     ${a && a.unit === 'household' && input(p + 'audience.capacity.children', '儿童名额', a.capacity.children, 'number', html`min="1"`)}
     ${a && input(p + 'audience.capacity.people', '外部总人数上限', a.capacity.people, 'number', a.unit === 'household' ? html`min="2" placeholder="可不设上限"` : html`min="1"`)}
-    ${a && html`<div class="note full">仅凭邀请预约，先到先得。人员不足时保留已有预约并暂停新增，补齐后按原流程重新开放。</div>`}
+    ${a && input(p + 'opening.leadMinutes', '开场前多久开放（分钟）', tpl.opening.leadMinutes ?? '', 'number', html`min="1" max="525600" placeholder="留空沿用原流程"`)}
+    ${a && html`<div class="note full">仅凭邀请预约。设置开放时间后，可提前分享，统一时间到达且人员和审批均达标后才能预约。减员时保留已有预约并暂停新增。</div>`}
   `,
   )}
   ${section(
