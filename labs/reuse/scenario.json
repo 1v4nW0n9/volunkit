@@ -1,0 +1,114 @@
+{
+  "qualificationNames": {
+    "leader": "领队资格",
+    "trained": "基础培训",
+    "photo": "摄影组成员",
+    "first_aid": "急救培训"
+  },
+  "positions": [
+    {
+      "id": "lead",
+      "role": "领队",
+      "minimum": 1,
+      "maximum": 1,
+      "signup": "owner",
+      "requires": ["leader"]
+    },
+    {
+      "id": "assistant",
+      "role": "助教",
+      "minimum": 3,
+      "maximum": null,
+      "signup": "instant",
+      "requires": ["trained"]
+    },
+    {
+      "id": "photographer",
+      "role": "摄影",
+      "minimum": 0,
+      "maximum": 2,
+      "signup": "assigned",
+      "requires": ["photo"]
+    },
+    {
+      "id": "safety",
+      "role": "安全保障",
+      "minimum": 1,
+      "maximum": null,
+      "signup": "review",
+      "requires": ["first_aid"]
+    }
+  ],
+  "members": [
+    {
+      "id": "owner",
+      "name": "乔安",
+      "status": "active",
+      "roles": ["owner"],
+      "qualifications": { "leader": null },
+      "choices": []
+    },
+    {
+      "id": "lin",
+      "name": "林溪",
+      "status": "active",
+      "roles": [],
+      "qualifications": { "trained": null, "first_aid": null },
+      "choices": ["assistant", "safety"]
+    },
+    {
+      "id": "jiang",
+      "name": "江雨",
+      "status": "active",
+      "roles": [],
+      "qualifications": { "trained": null },
+      "choices": ["assistant"]
+    },
+    {
+      "id": "xiang",
+      "name": "向南",
+      "status": "active",
+      "roles": [],
+      "qualifications": { "trained": null },
+      "choices": ["assistant"]
+    },
+    {
+      "id": "an",
+      "name": "安禾",
+      "status": "active",
+      "roles": [],
+      "qualifications": { "trained": null },
+      "choices": ["assistant"]
+    },
+    {
+      "id": "yan",
+      "name": "言初",
+      "status": "active",
+      "roles": [],
+      "qualifications": { "photo": null },
+      "choices": ["photographer"]
+    },
+    {
+      "id": "shen",
+      "name": "沈青",
+      "status": "active",
+      "roles": [],
+      "qualifications": { "first_aid": null },
+      "choices": []
+    },
+    {
+      "id": "publisher",
+      "name": "石青",
+      "status": "active",
+      "roles": ["publisher"],
+      "qualifications": {},
+      "choices": []
+    }
+  ],
+  "participants": [
+    { "userId": "lin", "positionId": "assistant", "status": "confirmed" },
+    { "userId": "jiang", "positionId": "assistant", "status": "confirmed" },
+    { "userId": "xiang", "positionId": "assistant", "status": "confirmed" },
+    { "userId": "yan", "positionId": "photographer", "status": "confirmed" }
+  ]
+}

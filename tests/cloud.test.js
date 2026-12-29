@@ -69,31 +69,45 @@ function cloudFixture(initial = null) {
   }
 }
 
-test('simultaneous households compete for the last place atomically', async () => {
+test('50 households compete for the last place, retry, release and reuse it atomically', async () => {
   const f = fixture(),
     token = f.open()
   f.reserve(token, 'first', { adults: 1, children: 7 })
   const cloud = cloudFixture(f.state())
-  const replies = await Promise.all(
-    ['alice', 'beth'].map((id) =>
-      cloud.call(id, {
-        type: 'book',
-        eventId: f.family,
-        token,
-        name: id,
-        adults: 1,
-        children: 1,
-        requestId: 'booking-1',
-      }),
-    ),
-  )
-  assert.equal(cloud.retries(), 1)
+  const contenders = Array.from({ length: 50 }, (_, i) => 'family-' + i)
+  const book = (id, requestId = 'booking-1') =>
+    cloud.call(id, {
+      type: 'book',
+      eventId: f.family,
+      token,
+      name: id,
+      adults: 1,
+      children: 1,
+      requestId,
+    })
+  const replies = await Promise.all(contenders.map((id) => book(id)))
+  assert.equal(cloud.retries(), 49)
   assert.equal(replies.filter((r) => r.ok).length, 1)
-  assert.equal(replies.find((r) => !r.ok).code, 'FULL')
+  assert.equal(replies.filter((r) => !r.ok && r.code === 'FULL').length, 49)
+  const winner = contenders[replies.findIndex((r) => r.ok)]
+  const next = contenders.find((id) => id !== winner)
+  assert.equal((await book(winner)).replayed, true)
+  assert.equal((await book(winner, 'booking-2')).code, 'DUPLICATE')
   const saved = cloud.data().state.events.find((e) => e.id === f.family)
   assert.equal(saved.shift.bookings.length, 2)
   assert.equal(
     saved.shift.bookings.reduce((sum, b) => sum + b.children, 0),
+    8,
+  )
+  const release = { type: 'release', eventId: f.family, requestId: 'release-1' }
+  assert.equal((await cloud.call(winner, release)).ok, true)
+  assert.equal((await book(next, 'booking-2')).ok, true)
+  assert.equal((await cloud.call(winner, release)).replayed, true)
+  assert.equal((await book(winner, 'booking-3')).code, 'FULL')
+  const bookings = cloud.data().state.events.find((e) => e.id === f.family).shift.bookings
+  assert.equal(bookings.filter((b) => b.status === 'cancelled').length, 1)
+  assert.equal(
+    bookings.filter((b) => b.status === 'confirmed').reduce((n, b) => n + b.children, 0),
     8,
   )
 })
