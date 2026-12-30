@@ -29,10 +29,12 @@ function assign(state, slot, value) {
   const [record, key] = field(state, slot)
   record[key] = value
 }
-// Messages are newest first in memory. Persist them oldest first so an
-// append does not change all previous chunks.
-function diskOrder(slot, value) {
-  return slot === 'messages' ? value.slice().reverse() : value
+// Messages and service records are newest first in memory. Store them
+// oldest first so the next entry affects only the tail of the ledger.
+// Pointers without the flag predate this change for service records.
+function diskOrder(slot, value, meta = null) {
+  const reverse = slot === 'messages' || (slot === 'records' && (!meta || meta.oldestFirst === true))
+  return reverse ? value.slice().reverse() : value
 }
 function pointer(value) {
   if (value?.format !== FORMAT && value?.format !== LEGACY) return null
@@ -41,6 +43,7 @@ function pointer(value) {
       value.bytes > 0 &&
       value.bytes <= PROJECT_LIMIT &&
       value.count === Math.ceil(value.bytes / CHUNK) &&
+      (value.oldestFirst === undefined || value.oldestFirst === true) &&
       validDigest(value.digest) &&
       (value.format === LEGACY ||
         (Array.isArray(value.parts) &&
@@ -85,7 +88,7 @@ async function expand(source, appId, state, slots = slotNames) {
     )
     const value = JSON.parse(bytes.toString('utf8'))
     ensure(!journals.includes(slot) || Array.isArray(value), 'STORAGE', '独立记录格式异常')
-    assign(state, slot, diskOrder(slot, value))
+    assign(state, slot, diskOrder(slot, value, meta))
   }
   return state
 }
@@ -121,7 +124,9 @@ function encode(appId, input, previous) {
     const count = Math.ceil(bytes.length / CHUNK)
     const before = pointer(contents(previous, slot))
     const parts = []
-    assign(state, slot, { format: FORMAT, digest, count, bytes: bytes.length, parts })
+    const meta = { format: FORMAT, digest, count, bytes: bytes.length, parts }
+    if (slot === 'records') meta.oldestFirst = true
+    assign(state, slot, meta)
     for (let i = 0; i < count; i++) {
       const chunk = bytes.subarray(i * CHUNK, (i + 1) * CHUNK)
       const hash = sha256(chunk)

@@ -698,3 +698,41 @@ test('untrusted, missing, expired, corrupt and stale file parts fail closed and 
   await c.enroll('new', '新成员')
   assert.equal((await c.send('admin', 'fileDownload', next)).code, 'STALE')
 })
+test('settling another service record changes only the tail shard and keeps newest-first display', async () => {
+  const { save, expand, snapshot } = require('../cloudfunctions/volunkit/storage')
+  const { emptyState } = require('../core/engine')
+  const before = emptyState(config.team.key)
+  const docs = new Map(),
+    writes = []
+  const tx = {
+    collection: () => ({
+      doc: (id) => ({
+        get: async () => ({ data: docs.get(id) }),
+        set: async ({ data }) => {
+          docs.set(id, data)
+          writes.push(id)
+        },
+      }),
+    }),
+  }
+  const state = {
+    ...before,
+    records: Array.from({ length: 3000 }, (_, i) => ({
+      number: 'R' + (3000 - i),
+      minutes: 45,
+      title: '课'.repeat(60),
+    })),
+  }
+  const saved = await save(tx, appId, before, state)
+  assert.equal(saved.records.count, 2)
+  const loaded = await expand(tx, appId, snapshot(saved))
+  assert.deepEqual(loaded.records, state.records)
+  writes.length = 0
+  loaded.records.unshift({ number: 'R3001', minutes: 30, title: '新课程' })
+  const next = await save(tx, appId, saved, loaded, 'settle')
+  assert.deepEqual(writes, ['project_records_1', 'deployment'])
+  assert.deepEqual((await expand(tx, appId, snapshot(next))).records, loaded.records)
+  // Older shards stored records in the original in-memory order.
+  delete next.records.oldestFirst
+  assert.deepEqual((await expand(tx, appId, snapshot(next))).records, loaded.records.slice().reverse())
+})
