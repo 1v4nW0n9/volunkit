@@ -24,7 +24,12 @@ Page({
     }, 15000)
   },
   async send(cmd) {
-    const reply = await app.run(this, cmd)
+    const binding = cmd.type === 'workspaceGrant' && !cmd.bind
+    const reply = await app.run(this, cmd, '', binding ? ['BIND'] : [])
+    if (binding && reply?.code === 'BIND') {
+      if (await ask('接续已有代号', reply.message, '确认接续')) return this.send({ ...cmd, bind: true })
+      return
+    }
     if (!reply?.workspace) {
       if (!this.sending) {
         this.stopSync()
@@ -151,8 +156,7 @@ Page({
           area +
           ' · ' +
           hours +
-          ' 小时。将替换原权限。请确认本人身份' +
-          (worker ? '，接续该代号在本组的任务。' : '。'),
+          ' 小时。将替换原权限，请确认本人身份。',
       )
     )
       return this.send({
@@ -164,16 +168,15 @@ Page({
         actor,
         role: permission.id,
         hours,
-        bind: true,
+        revision: batch.revision,
       })
   },
   async revoke(e) {
     const { accessVersion } = this.data.workspace
     if (await ask('撤销权限', '已完成的记录会保留。'))
       return this.send({
-        type: 'workspaceGrant',
+        type: 'workspaceRevoke',
         userId: e.currentTarget.dataset.id,
-        area: '',
         accessVersion,
       })
   },

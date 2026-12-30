@@ -11,6 +11,8 @@ function miniRuntime(root, cloud) {
   const data = new Map(),
     answers = [],
     dialogs = [],
+    confirmations = [],
+    prompts = [],
     urls = [],
     notices = []
   const wx = {
@@ -22,10 +24,12 @@ function miniRuntime(root, cloud) {
     setStorageSync: (k, v) => data.set(k, v),
     showModal(options) {
       dialogs.push(options.title)
+      prompts.push(options.content)
       const content = options.editable ? answers.shift() : ''
       if (options.editable)
         assert.notEqual(content, undefined, 'missing test value for ' + options.title)
-      if (options.success) options.success({ confirm: true, content })
+      if (options.success)
+        options.success({ confirm: options.editable || (confirmations.shift() ?? true), content })
     },
     showToast: (options) => notices.push(options.title),
     redirectTo: (options) => urls.push(options.url),
@@ -111,6 +115,6 @@ function miniRuntime(root, cloud) {
     const tap = (fn, dataset = {}, detail = {}) => page[fn]({ currentTarget: { dataset }, detail })
     return { page, render, choose, tap }
   }
-  return { app, open, answers, dialogs, urls, notices }
+  return { app, open, answers, dialogs, confirmations, prompts, urls, notices }
 }
 module.exports = { miniRuntime }

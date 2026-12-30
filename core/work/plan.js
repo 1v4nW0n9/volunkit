@@ -11,6 +11,8 @@ const MAX_AUDIT = 25000
 const MAX_BYTES = 16 * 1024 * 1024
 const formulaMark = '〔公式、日期或错误值，请核对〕'
 const normalize = (s) => s.normalize('NFKC').trim().toUpperCase()
+const sameArea = (a, b) =>
+  typeof a === 'string' && typeof b === 'string' && normalize(a) === normalize(b)
 const strategies = { queue: '按登记顺序', lottery: '截止后抽签', priority: '优先名册' }
 const sources = {
   sheet: '表格导入',
@@ -143,6 +145,7 @@ module.exports = {
   names,
   formulaMark,
   normalize,
+  sameArea,
   table,
   enabled,
   status,

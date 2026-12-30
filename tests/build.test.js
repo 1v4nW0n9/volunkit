@@ -484,11 +484,35 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   assert.equal(backup.project.batches[0].demands[0].task.delivery.by, '午班甲')
   assert.equal(data.state.records.length, 1)
   assert.equal((await call('helper', 'view')).view.totalMinutes, 90)
-  await call('operator', 'workspaceGrant', { userId: checked.view.me.id, area: '' })
+  await call('operator', 'workspaceRevoke', {
+    userId: checked.view.me.id,
+    accessVersion: adminPage.page.data.workspace.accessVersion,
+  })
   assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
 
   actor = 'operator'
   await adminPage.tap('refresh')
+  const replacement = adminPage.page.data.workspace.members.find((m) => m.id !== checked.view.me.id)
+  const target = adminPage.page.data.workspace.members.indexOf(replacement)
+  await adminPage.tap('pickMember', {}, { value: String(target) })
+  await adminPage.tap('pickArea', {}, { value: '0' })
+  mini.answers.push('午班甲')
+  mini.confirmations.push(true, false)
+  await adminPage.tap('grant')
+  assert.equal(mini.dialogs.at(-1), '接续已有代号')
+  assert.match(mini.prompts.at(-1), /1 条/)
+  assert.equal(
+    data.state.workspace.grants.some((g) => g.userId === replacement.id),
+    false,
+  )
+  mini.answers.push('午班甲')
+  await adminPage.tap('grant')
+  assert.ok(data.state.workspace.grants.some((g) => g.userId === replacement.id && g.enabled))
+  await adminPage.tap('revoke', { id: replacement.id })
+  assert.equal(
+    data.state.workspace.grants.some((g) => g.userId === replacement.id && g.enabled),
+    false,
+  )
   await adminPage.tap('showJobs')
   assert.match(adminPage.render().text, /没有待交班的任务/)
   await adminPage.tap('pickMember', {}, { value: String(index) })

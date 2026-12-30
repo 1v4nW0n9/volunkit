@@ -1,6 +1,6 @@
 const { ensure, keys, object, oneOf } = require('../validate')
 const { inWindow } = require('../service')
-const { defaults, forms, table, timestamp, status } = require('./plan')
+const { defaults, forms, table, timestamp, status, sameArea } = require('./plan')
 const { inspect } = require('./inspect')
 const { change, batchOf } = require('./project')
 const { ledger } = require('./shifts')
@@ -24,7 +24,10 @@ const permissions = {
 function grantScope(project, role, batchId, area) {
   oneOf(role, Object.keys(roles), '入口权限')
   const batch = batchOf(project, batchId)
-  if (role === 'worker') ensure(summary(project, batch).areas.includes(area), 'AREA', '请选择现有分组')
+  if (role === 'worker') {
+    area = summary(project, batch).areas.find((name) => sameArea(name, area))
+    ensure(area, 'AREA', '请选择现有分组')
+  }
   if (role === 'planner' || role === 'reviewer')
     ensure(batch.plan.shifts && (role === 'planner' || batch.plan.hours), 'MODULE', '本批未启用相应模块')
   return { role, batchId, projectId: project.id, area: role === 'worker' ? area : '' }
@@ -165,7 +168,7 @@ function scopedView(project, grant, now) {
   ensure(grant.role === 'worker', 'ACCESS', '无权查看项目')
   const rows = []
   for (const row of inspect(batch).ready) {
-    if (row.area !== grant.area || (row.task.owner && row.task.owner !== grant.actor)) continue
+    if (!sameArea(row.area, grant.area) || (row.task.owner && row.task.owner !== grant.actor)) continue
     const mine = row.task.owner === grant.actor
     const { stage } = row.task
     if (!mine && stage === 'done') continue
@@ -247,7 +250,7 @@ function scopedChange(project, grant, input, ctx) {
   )
   const row = inspect(batch).ready.find((r) => r.id === input.id)
   ensure(
-    row && row.area === grant.area && (input.type === 'claim' || row.task.owner === grant.actor),
+    row && sameArea(row.area, grant.area) && (input.type === 'claim' || row.task.owner === grant.actor),
     'ACCESS',
     '仅可更新本组本人认领的任务',
   )

@@ -6,7 +6,7 @@ const { memberOf } = require('../rules')
 const { batchOf, change } = require('./project')
 const { inspect } = require('./inspect')
 const { loads, authorizeHandover } = require('./dispatch')
-const { normalize } = require('./plan')
+const { normalize, sameArea } = require('./plan')
 const { restore } = require('./portable')
 const { summary, scopedView, scopedChange, grantScope, reviewRows } = require('./access')
 const { effect, checkRevision, WINDOW } = require('./concurrency')
@@ -107,7 +107,18 @@ const actions = {
   workspaceTransfer: [],
   workspaceResume: ['id'],
   workspaceUndo: ['key'],
-  workspaceGrant: ['userId', 'batchId', 'area', 'actor', 'role', 'hours', 'bind', 'accessVersion'],
+  workspaceRevoke: ['userId', 'accessVersion'],
+  workspaceGrant: [
+    'revision',
+    'userId',
+    'batchId',
+    'area',
+    'actor',
+    'role',
+    'hours',
+    'bind',
+    'accessVersion',
+  ],
   workspaceAct: ['revision', 'operation', 'epoch', 'page'],
 }
 function incoming(state, ctx, file) {
@@ -133,13 +144,13 @@ function grantMember(state, ctx, input) {
   const w = state.workspace
   const member = memberOf(state, input.userId)
   let grant = w.grants.find((g) => g.userId === member.id)
-  if (!input.role && !input.area) {
-    ensure(grant, 'NOT_FOUND', '没有可撤销的权限')
+  if (input.type === 'workspaceRevoke') {
+    ensure(grant?.enabled, 'NOT_FOUND', '没有可撤销的权限')
     grant.enabled = false
     return '撤销 ' + grant.actor + ' 的权限'
   }
   ensure(member.status === 'active', 'FORBIDDEN', '仅可分配给在册成员')
-  const role = oneOf(input.role ?? 'worker', Object.keys(tasks), '任务权限')
+  const role = oneOf(input.role, Object.keys(tasks), '任务权限')
   const scope = grantScope(w.project, role, input.batchId, input.area)
   const actor = label(input.actor || grant?.actor || '微信岗-' + (w.grants.length + 1), '经手人代号')
   const others = w.grants.filter(
@@ -150,11 +161,30 @@ function grantMember(state, ctx, input) {
     'DUPLICATE',
     '该代号正在使用，请先核对',
   )
+  const unchanged =
+    grant?.enabled &&
+    (!grant.expires || grant.expires > ctx.now) &&
+    grant.actor === actor &&
+    grant.role === role &&
+    grant.batchId === scope.batchId &&
+    sameArea(grant.area, scope.area)
   if (
-    grant?.actor !== actor &&
+    !unchanged &&
     (others.length || w.project.batches.some((b) => b.demands.some((row) => row.task.owner === actor)))
-  )
-    ensure(input.bind === true, 'BIND', '原代号已有关联，请确认本人后接续已有任务')
+  ) {
+    const count =
+      role === 'worker'
+        ? inspect(batchOf(w.project, scope.batchId)).ready.filter(
+            (row) => sameArea(row.area, scope.area) && row.task.owner === actor,
+          ).length
+        : 0
+    ensure(
+      input.bind === true,
+      'BIND',
+      `代号「${actor}」曾被使用。接续后可查看本组 ${count} 条已有任务的明细，包括服务对象和确认人。请核实本人和授权范围。`,
+    )
+    ensure(input.revision === w.project.revision, 'STALE', '任务已更新，请刷新后重新核对代号')
+  }
   if (!grant) {
     grant = { userId: member.id }
     w.grants.push(grant)
@@ -284,7 +314,7 @@ function requestWork(state, ctx, input) {
       workspaceEvent = '取消迁出'
     } else {
       ensure(!w.travel?.pending, 'FROZEN', '项目已暂停写入')
-      if (input.accessVersion !== undefined)
+      if (type !== 'workspaceAct')
         ensure(
           input.accessVersion === (w.accessVersion || 0),
           'STALE',
@@ -310,7 +340,8 @@ function requestWork(state, ctx, input) {
         checkRevision(w.project, { role: 'admin' }, input.revision, cmd)
         w.project = change(w.project, cmd, { now: ctx.now, actor: '微信项目管理员' })
         workspaceEvent = w.project.audit[w.project.audit.length - 1].message
-      } else if (type === 'workspaceGrant') workspaceEvent = grantMember(next, ctx, input)
+      } else if (type === 'workspaceGrant' || type === 'workspaceRevoke')
+        workspaceEvent = grantMember(next, ctx, input)
       else perform(next, ctx, user, input)
     }
   }

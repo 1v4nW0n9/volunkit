@@ -127,7 +127,21 @@ function cloud() {
     assert.equal(r.ok, true, type + ' ' + (r.message || r.code))
     return r
   }
-  const admin = (type, fields) => ok('admin', type, fields)
+  const admin = (type, fields) => {
+    const guarded = [
+      'workspaceGrant',
+      'workspaceRevoke',
+      'workspaceHandover',
+      'workspacePause',
+    ].includes(type)
+    return ok(
+      'admin',
+      type,
+      guarded
+        ? { accessVersion: records.get('deployment')?.state.workspace?.accessVersion || 0, ...fields }
+        : fields,
+    )
+  }
   async function enroll(actor, name) {
     await ok(actor, 'apply', { name })
     await admin('member', { userId: who(actor), roles: [], status: 'active', qualifications: {} })
@@ -193,7 +207,7 @@ test('WeChat roles separate attendance, review and totals, reauthorize old comma
   assert.equal((await c.ok('guest', 'workspaceView')).workspace.totals.minutes, 105)
   await c.grant('host', 'worker', '小草', { hours: 1 })
   assert.equal(
-    (await c.send('admin', 'workspaceGrant', { userId: who('host'), area: '', accessVersion })).code,
+    (await c.send('admin', 'workspaceRevoke', { userId: who('host'), accessVersion })).code,
     'STALE',
   )
   assert.equal((await c.ok('host', 'workspaceView')).workspace.role, 'worker')
@@ -228,7 +242,7 @@ test('concurrent native workers claim separately, see a single winner on the sam
   assert.equal(race.filter((r) => r.ok).length, 1)
   assert.equal(race.filter((r) => r.code === 'STALE').length, 1)
   assert.ok(c.retries() >= 2)
-  await c.admin('workspaceGrant', { userId: who('one'), area: '' })
+  await c.admin('workspaceRevoke', { userId: who('one') })
   assert.equal((await c.send('one', 'workspaceView')).code, 'FORBIDDEN')
 })
 test('web → WeChat → offline → WeChat → web preserves the same project and leaves every device grant behind', async (t) => {
@@ -378,15 +392,52 @@ test('only the WeChat project admin can find orphaned work and transfer it to a 
   }
   const w = (await c.ok('one', 'workspaceView')).workspace
   const { workspace } = await c.ok('one', 'workspaceAct', act(w, { type: 'claim', id: 1 }))
-  await c.admin('workspaceGrant', { userId: who('one'), area: '' })
+  await c.admin('workspaceRevoke', { userId: who('one') })
   const jobs = (await c.admin('workspaceDispatch', { batchId: 1 })).dispatch.jobs
   const orphan = jobs.find((g) => g.from === 'one')
   assert.equal(orphan.covered, false)
-  const to = { revision: workspace.revision, batchId: 1, from: 'one', area: '北组', owner: 'two' }
+  const to = {
+    accessVersion: (await c.admin('workspaceView')).workspace.accessVersion,
+    revision: workspace.revision,
+    batchId: 1,
+    from: 'one',
+    area: '北组',
+    owner: 'two',
+  }
   assert.equal((await c.send('two', 'workspaceDispatch', { batchId: 1 })).code, 'FORBIDDEN')
   assert.equal((await c.send('two', 'workspaceHandover', to)).code, 'FORBIDDEN')
   assert.equal((await c.send('admin', 'workspaceHandover', { ...to, owner: 'missing' })).code, 'AREA')
   await c.admin('workspaceHandover', to)
   assert.ok((await c.ok('two', 'workspaceView')).workspace.rows.find((r) => r.id === 1).mine)
   assert.equal((await c.send('admin', 'workspaceHandover', to)).code, 'STALE')
+})
+test('WeChat requires explicit revocation, current access version and a second binding decision', async () => {
+  const c = cloud()
+  await c.admin('workspaceInstall', { project: sample() })
+  for (const id of ['one', 'two']) await c.enroll(id, id)
+  const grant = { role: 'worker', actor: '轮班', batchId: 1, area: '北组', userId: who('one') }
+  assert.equal((await c.send('admin', 'workspaceGrant', grant)).code, 'STALE')
+  await c.admin('workspaceGrant', grant)
+  const w = (await c.ok('one', 'workspaceView')).workspace
+  await c.ok('one', 'workspaceAct', act(w, { type: 'claim', id: 1 }))
+  const { accessVersion } = (await c.admin('workspaceView')).workspace
+  assert.equal(
+    (await c.send('admin', 'workspaceGrant', { userId: who('one'), accessVersion })).ok,
+    false,
+  )
+  assert.equal((await c.send('admin', 'workspaceRevoke', { userId: who('one') })).code, 'STALE')
+  assert.equal((await c.ok('one', 'workspaceView')).workspace.rows[0].mine, true)
+  const after = (await c.admin('workspaceRevoke', { userId: who('one') })).workspace
+  const second = { ...grant, userId: who('two'), accessVersion: after.accessVersion }
+  const blocked = await c.send('admin', 'workspaceGrant', second)
+  assert.equal(blocked.code, 'BIND')
+  assert.match(blocked.message, /1 条/)
+  assert.doesNotMatch(blocked.message, /家庭|门牌号\d|陪同/)
+  assert.equal((await c.send('two', 'workspaceView')).code, 'FORBIDDEN')
+  assert.equal(
+    (await c.send('admin', 'workspaceGrant', { ...second, bind: true, revision: w.revision })).code,
+    'STALE',
+  )
+  await c.admin('workspaceGrant', { ...second, bind: true, revision: after.batches[0].revision })
+  assert.equal((await c.ok('two', 'workspaceView')).workspace.rows[0].mine, true)
 })

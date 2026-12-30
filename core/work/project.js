@@ -1,6 +1,7 @@
 const { ensure, keys, copy, integer, oneOf, identifier } = require('../validate')
 const { label, newTask, progress, inWindow } = require('../service')
 const {
+  sameArea,
   FORMAT,
   MAX_ROWS,
   MAX_AUDIT,
@@ -187,7 +188,7 @@ function work(batch, cmd, revision, ctx) {
   const area = cmd.type === 'assignArea' || handover
   const targets = report.ready.filter((r) =>
     area
-      ? r.area === cmd.area && r.task.stage !== 'done' && (!handover || r.task.owner === cmd.from)
+      ? sameArea(r.area, cmd.area) && r.task.stage !== 'done' && (!handover || r.task.owner === cmd.from)
       : r.id === cmd.id,
   )
   ensure(targets.length, 'TASK', '请先核对记录并确保有可用任务')

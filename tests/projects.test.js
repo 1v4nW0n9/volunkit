@@ -298,6 +298,12 @@ test('offline → web → WeChat → offline retains project identity, protects 
     seq = 0
   function send(actor, type, fields = {}, key) {
     const input = { type, ...fields }
+    if (['workspaceGrant', 'workspaceRevoke'].includes(type))
+      input.accessVersion = state.workspace.accessVersion
+    if (type === 'workspaceGrant') {
+      input.role = 'worker'
+      if (input.bind) input.revision = state.workspace.project.revision
+    }
     if (!['workspaceView', 'workspaceExport'].includes(type))
       input.requestId = key || 'action_id_' + ++seq
     const result = request(state, demoContext(f.config, actor, NOW), input)
@@ -342,7 +348,7 @@ test('offline → web → WeChat → offline retains project identity, protects 
     revision: reply.workspace.revision,
     operation: { type: 'progress', id: 2, stage: 'done' },
   })
-  send('admin', 'workspaceGrant', { userId: 'member', area: '' })
+  send('admin', 'workspaceRevoke', { userId: 'member' })
   throws(() => send('member', 'workspaceView'), 'FORBIDDEN')
   throws(() => send('member', 'workspaceExport'), 'FORBIDDEN')
   const saved = restore(send('admin', 'workspaceExport').project)
@@ -453,4 +459,33 @@ test('optional roles, corrected shifts and reversed approval remain auditable wi
   assert.equal(batch(p).shifts[0].slots[0].checkedAt, null)
   assert.deepEqual(restore(copy(p)), p)
   throws(() => restore({ ...p, batches: [{ ...batch(p), shifts: [null] }] }), 'INVALID')
+})
+test('area scope and handover follow canonical spelling when the first row is excluded', () => {
+  const { grantScope } = require('../core/work/access')
+  const { authorizeHandover, loads } = require('../core/work/dispatch')
+  let p = project('individual')
+  for (const [code, area] of [
+    ['1', 'a组'],
+    ['2', 'Ａ组'],
+    ['3', 'B组'],
+  ])
+    p = add(p, { code, area, reference: '成员' + code })
+  const east = { ...grantScope(p, 'worker', 1, 'A组'), actor: '志愿者' }
+  const other = { ...east, actor: '乙' }
+  p = run(p, 'exclude', { id: 1, kind: 'demands', reason: '重复' })
+  assert.equal(view(p).ready.find((r) => r.id === 2).area, 'Ａ组')
+  assert.deepEqual(
+    scopedView(p, east, NOW).rows.map((r) => r.id),
+    [2],
+  )
+  p = scopedChange(p, east, { type: 'claim', id: 2 }, ctx).project
+  assert.ok(loads(view(p), [east], 1, NOW).find((g) => g.from === east.actor).covered)
+  const cmd = { batchId: 1, type: 'handover', area: 'Ａ组', from: east.actor, owner: other.actor }
+  authorizeHandover(cmd, [other], NOW)
+  p = change(p, { ...cmd, area: 'a组' }, ctx)
+  assert.deepEqual(
+    scopedView(p, other, NOW).rows.map((r) => r.reference),
+    ['成员2'],
+  )
+  assert.throws(() => scopedChange(p, east, { type: 'claim', id: 3 }, ctx), { code: 'ACCESS' })
 })
