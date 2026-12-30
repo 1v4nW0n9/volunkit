@@ -6,11 +6,7 @@ function ownership(state, ctx, cmd, user, event) {
   const ordinary = cmd.type === 'offerHandoff'
   if (ordinary) requireOwner(event, user)
   else requireAdmin(user)
-  ensure(
-    ['pending', 'returned', 'published', 'checkin', 'running'].includes(event.stage),
-    'STAGE',
-    '已结束或取消的活动不能移交',
-  )
+  ensure(rules.transferable(event), 'STAGE', '已取消或已办结的活动不能移交')
   const proposal = event.handoff
   const reviewing = cmd.type === 'reviewHandoff'
   if (reviewing) {
@@ -91,7 +87,7 @@ function onsite(state, ctx, cmd, user, event) {
     event.beganAt = ctx.now
     return
   }
-  const reason = text(cmd.reason, '操作原因', 100)
+  const reason = text(cmd.reason, '操作原因', cmd.type === 'backfill' ? 80 : 100)
   if (cmd.type === 'backfill') {
     ensure(['checkin', 'running', 'closed'].includes(event.stage), 'STAGE', '请先开启现场签到')
     const p = rules.participant(event, cmd.userId)
@@ -103,7 +99,7 @@ function onsite(state, ctx, cmd, user, event) {
         (ctx.demo || actual >= event.startsAt - 30 * 60000) &&
         actual < rules.endTime(event) &&
         (!event.closedAt || actual <= event.closedAt) &&
-        (!p.replaces || actual >= Math.floor(p.at / 60000) * 60000),
+        actual >= Math.floor(p.at / 60000) * 60000,
       'WINDOW',
       '实际到场须在签到时段内且不晚于当前时间及结束时间',
     )
@@ -111,6 +107,14 @@ function onsite(state, ctx, cmd, user, event) {
     ensure(!why, 'INELIGIBLE', why)
     p.checkedAt = actual
     p.amendment = { recordedAt: ctx.now, by: user.id, reason }
+    // Keep the eligibility snapshot from closing day, even when other
+    // volunteers' qualifications have expired by the time of a correction.
+    if (shift.finalStaff) {
+      const final = shift.finalStaff
+      final.arrived++
+      final.checked = Math.min(final.confirmed, final.checked + 1)
+      final.attendanceGap = Math.max(0, final.minimum - final.checked)
+    }
     notify(state, ctx, p.userId, event, '负责人已依据现场记录补录签到，请核对。')
     return
   }

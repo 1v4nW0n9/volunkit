@@ -2,7 +2,8 @@ const { ensure, localTime, copy, legacyLine } = require('../validate')
 const { parties, newTask } = require('../service')
 const rules = require('../rules')
 const { checkContext, userFor } = require('../engine')
-const { defaults, formulaMark } = require('./plan')
+const { defaults, formulaMark, normalize } = require('./plan')
+const { attendanceWindow } = require('./shifts')
 const { entry, create, note } = require('./project')
 const { restore } = require('./portable')
 
@@ -76,9 +77,14 @@ function fromActivity(state, ctx, eventId) {
     batch.demands.push(row)
   }
   const slots = []
-  for (const participant of event.shift.participants.filter(
+  const scheduled = { start: localTime(event.startsAt), minutes: event.rules.minutes }
+  const participants = event.shift.participants.filter(
     (p) => p.status === 'confirmed' || (p.status === 'replaced' && p.checkedAt),
-  )) {
+  )
+  // Current staff fill the planned positions. Keep the hours and proof of
+  // earlier shifts separately if a replacement would take us over capacity.
+  participants.sort((a, b) => Number(a.status === 'replaced') - Number(b.status === 'replaced'))
+  for (const participant of participants) {
     const member = rules.memberOf(state, participant.userId)
     const id = batch.volunteers.length + 1
     const values = {
@@ -88,28 +94,48 @@ function fromActivity(state, ctx, eventId) {
     }
     batch.volunteers.push(entry(plan, 'volunteers', id, 1, 'activity', { values }))
     const paid = participant.outcome?.minutes
+    const owner = normalize(values.name) === '原活动负责人' ? '原场领队' : '原活动负责人'
+    const amendment = participant.amendment
+    // Local role rehearsals can run before the scheduled date. A simulated
+    // arrival outside the real window cannot serve as paper evidence.
+    const paper =
+      amendment &&
+      attendanceWindow(scheduled, participant.checkedAt) &&
+      (!paid || participant.outcome.at >= event.startsAt)
     slots.push({
       person: id,
       checkedAt: participant.checkedAt,
       minutes: paid ?? null,
-      by: paid ? '原活动负责人' : '',
+      by: paid ? owner : '',
       at: paid ? participant.outcome.at : null,
+      ...(paper
+        ? {
+            attendance: {
+              method: 'paper',
+              by: '原活动登记人',
+              recordedAt: amendment.recordedAt,
+              reason: clean(amendment.reason, '请核对原现场记录'),
+            },
+          }
+        : {}),
     })
   }
   // An uncapped event can exceed a single shift. Keep stable person IDs
   // and count the event's minimum only once.
-  for (let offset = 0; offset < slots.length; offset += 500)
+  for (let offset = 0; offset < slots.length;) {
+    const maximum = offset === 0 ? (event.rules.staff.maximum ?? 500) : 500
     batch.shifts.push({
       id: batch.shifts.length + 1,
       role: plan.role,
       area: '',
-      start: localTime(event.startsAt),
+      ...scheduled,
       requires: '',
-      minutes: event.rules.minutes,
       minimum: offset === 0 ? event.rules.staff.minimum : 0,
-      maximum: event.rules.staff.maximum ?? 500,
-      slots: slots.slice(offset, offset + 500),
+      maximum,
+      slots: slots.slice(offset, offset + maximum),
     })
+    offset += maximum
+  }
   p.audit[0] = note(1, actor, '从活动转入有效预约、已确认岗位及已核定分钟，原活动继续独立运行')
   return restore(p)
 }

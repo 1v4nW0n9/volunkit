@@ -39,7 +39,7 @@ function projectEvent(state, ctx, event, user, token) {
   const mayBook = r.reasonFor(() => r.checkBooking(state, event, user, token, now))
   const startReason = r.reasonFor(() => r.mayStart(state, event, ctx))
   const onSite = ['checkin', 'running'].includes(stage)
-  const transferable = ['pending', 'returned', 'published', 'checkin', 'running'].includes(stage)
+  const transferable = r.transferable(event)
   const beginReason = r.reasonFor(() => r.mayBegin(state, event, ctx))
   const can = {
     review:

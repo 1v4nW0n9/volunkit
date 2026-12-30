@@ -173,7 +173,7 @@ function enter(type, e, id, run) {
     case 'backfill':
       return form(
         '补录 ' + person.name + ' 的签到',
-        html`${field('actual', '实际到场（北京时间）', localTime(Date.now()))}${field('reason', '补录原因与依据')}${note('请对照纸质签到表。演示可用当前时间。')}`,
+        html`${field('actual', '实际到场（北京时间）', localTime(Date.now()))}${field('reason', '补录原因与依据', '', 'text', html`maxlength="80"`)}${note('请对照纸质签到表。演示可用当前时间。')}`,
         '确认补录',
         (v) => run(type, { userId: id, actual: v.actual, reason: v.reason }),
       )

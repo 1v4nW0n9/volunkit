@@ -549,6 +549,7 @@ function dispatch(state, ctx, cmd) {
     )
   }
   const result = handlers[cmd.type](state, ctx, cmd, user, event)
+  if (event.handoff && !rules.transferable(event)) delete event.handoff
   return { eventId: event.id, ...result }
 }
 

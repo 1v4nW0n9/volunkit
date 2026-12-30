@@ -185,6 +185,20 @@ function allocate(event, adults, children) {
   return { adults, children }
 }
 
+function pendingResults(event) {
+  const { hours, grant } = event.rules.settlement
+  return (
+    event.stage === 'closed' &&
+    (hours === 'approved_minutes' || !!grant) &&
+    event.shift.participants.some((p) => p.checkedAt && !p.outcome)
+  )
+}
+function transferable(event) {
+  return (
+    ['pending', 'returned', 'published', 'checkin', 'running'].includes(event.stage) ||
+    pendingResults(event)
+  )
+}
 function successor(event, admin, person) {
   return (
     person.id !== admin.id &&
@@ -265,6 +279,8 @@ module.exports = {
   checkBooking,
   allocate,
   successor,
+  pendingResults,
+  transferable,
   canConfirm,
   canShare,
   mayStart,

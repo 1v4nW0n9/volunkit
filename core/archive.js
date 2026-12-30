@@ -1,7 +1,7 @@
 const { ensure, keys, copy, integer, localTime, text, bool } = require('./validate')
 const { checkContext } = require('./engine')
 const { replay, record, signature } = require('./history')
-const { memberOf } = require('./rules')
+const { memberOf, pendingResults } = require('./rules')
 const { fromActivity } = require('./work/activity')
 
 const operations = ['archiveList', 'archiveView', 'archiveExport', 'archiveEvent', 'restoreEvent']
@@ -13,11 +13,7 @@ function pageOf(rows, page) {
   return { page: index, pages, total: rows.length, rows: rows.slice(index * PAGE, (index + 1) * PAGE) }
 }
 function unsettled(event) {
-  return (
-    event.stage === 'closed' &&
-    event.rules.settlement.hours === 'approved_minutes' &&
-    event.shift.participants.some((p) => p.checkedAt && !p.outcome)
-  )
+  return event.rules.settlement.hours === 'approved_minutes' && pendingResults(event)
 }
 function describe(event) {
   const staff = event.shift.participants

@@ -124,3 +124,79 @@ test('routine handoff requires an independently approved live proposal and fence
   f.act('newcomer', 'cancel', { ownerVersion: current.ownerVersion, reason: '无法安全开场' })
   assert.equal(f.event().stage, 'cancelled')
 })
+test('closed events with pending credits can change owners, retain the closing snapshot and transfer paper evidence', () => {
+  const f = fixture()
+  f.open()
+  f.act('publisher', 'enroll')
+  f.change('newcomer', { roles: ['owner'] })
+  f.tick(parseTime(f.event().start) - f.now() - 30 * 60000)
+  f.act('owner', 'start')
+  const actual = localTime(f.now())
+  for (const id of ['a', 'b', 'member']) check(f, id)
+  f.tick(30 * 60000)
+  f.act('owner', 'begin')
+  f.tick(120 * 60000)
+  f.act('owner', 'close')
+  f.tick(24 * 60 * 60000)
+  f.act('owner', 'backfill', { userId: 'publisher', actual, reason: '当日现场纸质名单' })
+  const staff = f.event().status.staff
+  assert.deepEqual([staff.arrived, staff.checked, staff.confirmed], [4, 4, 4])
+  for (const id of f.ids.slice(1)) f.act('owner', 'cancel', { reason: '演练收尾' }, id)
+  f.change('owner', { status: 'suspended', roles: [] })
+  assert.equal(f.event('admin').can.takeover, true)
+  f.act('admin', 'takeover', {
+    userId: 'newcomer',
+    previous: 'owner',
+    ownerVersion: 0,
+    reason: '原负责人已离队',
+  })
+  const ownerVersion = f.event('newcomer').ownerVersion
+  for (const userId of ['a', 'b', 'member', 'publisher'])
+    f.act('newcomer', 'settle', { userId, minutes: 105, ownerVersion })
+  assert.equal(f.event('admin').can.takeover, false)
+  f.throws(
+    () =>
+      f.act('admin', 'takeover', {
+        userId: 'owner',
+        previous: 'newcomer',
+        ownerVersion,
+        reason: '已结算',
+      }),
+    'STAGE',
+  )
+  const { project } = request(f.state(), demoContext(f.config, 'admin', f.now()), {
+    type: 'projectExport',
+    eventId: f.family,
+  }).reply
+  const slot = project.batches[0].shifts[0].slots.find((s) => s.attendance)
+  assert.equal(slot.checkedAt, parseTime(actual))
+  assert.equal(slot.attendance.recordedAt, f.now())
+  assert.equal(slot.attendance.reason, '当日现场纸质名单')
+  assert.equal(slot.minutes, 105)
+  assert.equal(f.view('publisher').totalMinutes, 105)
+})
+test('relief after a checked-in member loses eligibility preserves both histories even for a capped shift', () => {
+  const f = onsite()
+  const event = f.state().events.find((e) => e.id === f.family)
+  event.rules.staff.maximum = 3
+  check(f, 'a')
+  f.change('a', { qualifications: {} })
+  f.act('owner', 'substitute', { out: 'a', userId: 'publisher', reason: '临时换班' })
+  for (const id of ['b', 'member', 'publisher']) check(f, id)
+  f.tick(30 * 60000)
+  f.act('owner', 'begin')
+  f.act('owner', 'settle', { userId: 'a', minutes: 10 })
+  const { project } = request(f.state(), demoContext(f.config, 'admin', f.now()), {
+    type: 'projectExport',
+    eventId: f.family,
+  }).reply
+  const batch = project.batches[0]
+  assert.deepEqual(
+    batch.shifts.map((s) => [s.minimum, s.slots.length]),
+    [
+      [3, 3],
+      [0, 1],
+    ],
+  )
+  assert.equal(batch.shifts.at(-1).slots[0].minutes, 10)
+})

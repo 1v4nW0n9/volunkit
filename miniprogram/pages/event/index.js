@@ -108,7 +108,7 @@ Page({
     const userId = e.currentTarget.dataset.id
     const actual = await input('实际签到时间（北京时间）', 'YYYY-MM-DD HH:mm', local(Date.now()))
     if (actual === null) return
-    const reason = await input('根据纸质记录补录', '请填写补录原因与依据')
+    const reason = await input('根据纸质记录补录', '补录原因与依据，限 80 字')
     if (reason !== null) return this.send('backfill', { userId, actual, reason })
   },
   async delay() {
