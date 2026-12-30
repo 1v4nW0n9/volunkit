@@ -548,3 +548,58 @@ test('restoring an early submission or editing its size requires explicit acknow
   assert.throws(() => run(q, 'edit', edit), { code: 'DISPLACES' })
   assert.equal(view(run(q, 'edit', { ...edit, confirmDisplacement: true })).waiting[0].id, 2)
 })
+test('shift index accepts adjacent slots, checks both neighbors and rejects duplicates on restore', () => {
+  const b = batch(add(project('individual'), { code: '甲', name: '甲号' }, 'volunteers'))
+  const shift = (id, offset) => ({
+    id,
+    role: '保障',
+    area: '',
+    requires: '',
+    start: localTime(NOW + offset * 60000),
+    minutes: 60,
+    minimum: 1,
+    maximum: 2,
+    slots: [],
+  })
+  b.shifts = [shift(1, 120), shift(2, 0), shift(3, 60), shift(4, 119), shift(5, 1)]
+  const { verifyShifts, choices } = require('../core/work/shifts')
+  const result = suggest(b)
+  assert.deepEqual(
+    result.additions.map((a) => a.shift),
+    [1, 2, 3],
+  )
+  assert.equal(b.shifts[0].slots.length, 0)
+  b.shifts = result.shifts
+  assert.deepEqual(verifyShifts(b), b.shifts)
+  assert.equal(choices(b, b.shifts[3]).length, 0)
+  b.shifts[0].slots.push({ ...b.shifts[0].slots[0] })
+  throws(() => verifyShifts(b), 'SHIFT')
+})
+
+test('upper-bound schedule fills 50,000 slots once and distributes minutes fairly', () => {
+  const { verifyShifts } = require('../core/work/shifts')
+  const b = batch(project('individual'))
+  b.volunteers = Array.from({ length: 2000 }, (_, i) => ({
+    id: i + 1,
+    values: { name: '成员' + i, code: 'v' + i, skills: '培训', from: '', until: '' },
+  }))
+  b.shifts = Array.from({ length: 100 }, (_, i) => ({
+    id: i + 1,
+    role: '保障',
+    area: '',
+    requires: '培训',
+    start: localTime(NOW + i * 3600000),
+    minutes: 60,
+    minimum: 500,
+    maximum: 500,
+    slots: [],
+  }))
+  const result = suggest(b)
+  assert.equal(result.additions.length, 50000)
+  const count = Array(2000).fill(0)
+  for (const a of result.additions) count[a.person - 1]++
+  assert.ok(count.every((n) => n === 25))
+  b.shifts = result.shifts
+  assert.equal(verifyShifts(b).length, 100)
+  assert.equal(suggest(b).additions.length, 0)
+})

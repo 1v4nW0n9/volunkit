@@ -3,8 +3,6 @@ const { label, approvedMinutes } = require('../service')
 const { inspect, groups, sum } = require('./inspect')
 const { list, normalize } = require('./plan')
 
-const startTime = (shift) => parseTime(shift.start)
-const endTime = (shift) => startTime(shift) + shift.minutes * 60000
 function definition(input) {
   keys(input, ['role', 'area', 'requires', 'start', 'minutes', 'minimum', 'maximum'], '班次')
   parseTime(input.start)
@@ -19,27 +17,54 @@ function definition(input) {
     maximum: integer(input.maximum, '人数上限', Math.max(1, minimum), 500),
   }
 }
-function candidate(shift, person, others) {
-  if (person.start !== null && startTime(shift) < person.start) return '未到可用时间'
-  if (person.end !== null && endTime(shift) > person.end) return '超过可用时间'
-  const skills = shift.requires.split(/[\s，、,]+/).filter(Boolean)
-  if (skills.some((k) => !person.skills.includes(normalize(k)))) return '缺少必备资质'
-  if (
-    others.some(
-      (s) =>
-        s.slots.some((p) => p.person === person.id) &&
-        startTime(s) < endTime(shift) &&
-        endTime(s) > startTime(shift),
-    )
-  )
-    return '已有重叠班次'
-  return ''
+// Each person has a sorted set of non-overlapping half-open intervals.
+// During validation insert only after the check, including within a single shift.
+function prepare(shift) {
+  const start = parseTime(shift.start)
+  const skills = shift.requires
+    .split(/[\s，、,]+/)
+    .filter(Boolean)
+    .map(normalize)
+  return { start, end: start + shift.minutes * 60000, skills, shift }
+}
+function position(times, start) {
+  let left = 0,
+    right = times.length
+  while (left < right) {
+    const mid = (left + right) >>> 1
+    if (times[mid].start < start) left = mid + 1
+    else right = mid
+  }
+  return left
+}
+function reserve(index, person, interval) {
+  const entry = index.get(person) || { times: [], minutes: 0 }
+  entry.times.splice(position(entry.times, interval.start), 0, interval)
+  entry.minutes += interval.shift.minutes
+  index.set(person, entry)
+}
+function scheduleIndex(intervals) {
+  const index = new Map()
+  for (const interval of intervals)
+    for (const slot of interval.shift.slots) reserve(index, slot.person, interval)
+  return index
+}
+function available(interval, person, index) {
+  const { start, end, skills } = interval
+  if (person.start !== null && start < person.start) return false
+  if (person.end !== null && end > person.end) return false
+  if (skills.some((k) => !person.skills.includes(k))) return false
+  const times = index.get(person.id)?.times
+  if (!times) return true
+  const i = position(times, start)
+  return (i === 0 || times[i - 1].end <= start) && (i === times.length || times[i].start >= end)
 }
 function verifyShifts(batch) {
   list(batch.shifts, 100, '班次')
   ensure(batch.plan.shifts || !batch.shifts.length, 'MODULE', '未启用班次')
   const people = new Map(inspect(batch, 'volunteers').ready.map((r) => [r.id, r]))
-  const shifts = []
+  const shifts = [],
+    index = new Map()
   for (const entry of batch.shifts) {
     keys(
       entry,
@@ -50,11 +75,12 @@ function verifyShifts(batch) {
     const shift = { id, ...definition(raw), slots: [] }
     ensure(id === shifts.length + 1, 'SHIFT', '班次编号不连续')
     shifts.push(shift)
+    const interval = prepare(shift)
     for (const slot of list(slots, shift.maximum, '排班人员')) {
       keys(slot, ['person', 'checkedAt', 'minutes', 'by', 'at'], '出勤')
       const person = people.get(slot.person)
       ensure(
-        person && !candidate(shift, person, shifts),
+        person && available(interval, person, index),
         'SHIFT',
         '现有排班与人员、资质或可用时间不符，请先调整班次',
       )
@@ -72,6 +98,7 @@ function verifyShifts(batch) {
           maximum: shift.minutes,
         })
       } else ensure(slot.at === null && slot.by === '', 'SHIFT', '未核定记录不能有核定信息')
+      reserve(index, person.id, interval)
       shift.slots.push({ ...slot })
     }
   }
@@ -79,28 +106,35 @@ function verifyShifts(batch) {
 }
 const slot = (person) => ({ person, checkedAt: null, minutes: null, by: '', at: null })
 function choices(batch, shift) {
-  return inspect(batch, 'volunteers').ready.filter((p) => !candidate(shift, p, batch.shifts))
+  const index = scheduleIndex(batch.shifts.map(prepare))
+  const interval = prepare(shift)
+  return inspect(batch, 'volunteers').ready.filter((p) => available(interval, p, index))
 }
-// A deterministic, reviewable suggestion. Fill the most constrained shifts
-// first, and prefer someone with less scheduled time when possible.
+// Fill the most constrained shifts first, preferring less scheduled time.
+// One index per operation, never shared across edits or changes of eligibility.
 function suggest(batch) {
   const shifts = batch.shifts.map((s) => ({ ...s, slots: s.slots.slice() }))
-  const candidates = shifts.map((shift) => ({ shift, people: choices(batch, shift) }))
+  const intervals = shifts.map(prepare)
+  const index = scheduleIndex(intervals)
+  const ready = inspect(batch, 'volunteers').ready
+  const candidates = intervals
+    .filter(({ shift }) => shift.slots.length < shift.minimum)
+    .map((interval) => ({
+      interval,
+      people: ready.filter((person) => available(interval, person, index)),
+    }))
   candidates.sort((a, b) => a.people.length - b.people.length)
-  const assigned = new Map()
-  function count(person, minutes) {
-    assigned.set(person, (assigned.get(person) || 0) + minutes)
-  }
-  for (const s of shifts) for (const p of s.slots) count(p.person, s.minutes)
+  const minutes = (p) => index.get(p.id)?.minutes || 0
   const additions = []
-  for (const { shift, people } of candidates) {
-    people.sort((a, b) => (assigned.get(a.id) || 0) - (assigned.get(b.id) || 0))
+  for (const { interval, people } of candidates) {
+    const { shift } = interval
+    people.sort((a, b) => minutes(a) - minutes(b))
     for (const person of people) {
       if (shift.slots.length >= shift.minimum) break
-      if (candidate(shift, person, shifts)) continue
+      if (!available(interval, person, index)) continue
       shift.slots.push(slot(person.id))
       additions.push({ shift: shift.id, person: person.id })
-      count(person.id, shift.minutes)
+      reserve(index, person.id, interval)
     }
   }
   return { shifts, additions }
@@ -110,6 +144,7 @@ function schedule(batch, cmd, ctx) {
   if (cmd.type === 'addShift') {
     const shift = { id: batch.shifts.length + 1, ...definition(cmd.shift), slots: [] }
     batch.shifts.push(shift)
+    const interval = prepare(shift)
     return '新增班次 ' + shift.id + ' · ' + shift.role
   }
   if (cmd.type === 'schedule') {
