@@ -27,7 +27,7 @@ function cloudFixture(initial = null) {
   const db = {
     collection: (name) => doc(data).collection(name),
     async runTransaction(work) {
-      for (let attempt = 0; attempt < 10; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         const before = version
         let write
         const result = await work(
@@ -45,7 +45,7 @@ function cloudFixture(initial = null) {
         }
         return result
       }
-      throw new Error('test transaction contention')
+      throw Object.assign(new Error('transaction exhausted'), { code: 'DATABASE_TRANSACTION_CONFLICT' })
     },
   }
   function call(id, input, appId = APPID) {
@@ -350,4 +350,52 @@ test('500-row handoff keeps the active queue and exceptions through SQLite, WeCh
   assert.deepEqual(tally(returned), [490, 10, 740, 1, 0, 105])
   assert.equal(returned.batches[0].demands[49].values.area, '商务楼7层701室')
   assert.ok(!JSON.stringify(returned).includes(userId) && !JSON.stringify(returned).includes(secret))
+})
+test('30 simultaneous household bookings for 30 seats recover from a three-attempt backend', async () => {
+  const f = fixture(),
+    token = f.open()
+  const capacity = f.state().events.find((e) => e.id === f.family).rules.audience.capacity
+  Object.assign(capacity, { children: 30, people: 60 })
+  const c = cloudFixture(f.state())
+  const replies = await Promise.all(
+    Array.from({ length: 30 }, (_, i) =>
+      c.call('family-' + i, {
+        type: 'book',
+        eventId: f.family,
+        token,
+        name: '家庭' + i,
+        adults: 1,
+        children: 1,
+        requestId: 'book_once',
+      }),
+    ),
+  )
+  assert.ok(c.retries() > 30)
+  assert.deepEqual(
+    replies.filter((r) => !r.ok).map((r) => r.code),
+    [],
+  )
+  const saved = c.data().state.events.find((e) => e.id === f.family)
+  assert.equal(new Set(saved.shift.bookings.map((b) => b.userId)).size, 30)
+  assert.equal(saved.shift.bookings.length, 30)
+})
+test('conflict retry budget is explicit, bounded and never treats other database failures as BUSY', async () => {
+  const c = cloudFixture()
+  const attempts = []
+  c.db.runTransaction = async (_, limit) => {
+    attempts.push(limit)
+    throw Object.assign(new Error('private data'), { code: 'DATABASE_TRANSACTION_CONFLICT' })
+  }
+  const cmd = { type: 'apply', name: '明月', requestId: 'join_once' }
+  assert.equal((await c.call('x', cmd)).code, 'BUSY')
+  assert.ok(attempts.length > 1 && attempts.length <= 3)
+  assert.ok(attempts.every((t) => Number.isInteger(t) && t > 3))
+  c.db.runTransaction = async () => {
+    attempts.push(0)
+    throw Error('private data')
+  }
+  const previous = attempts.length
+  assert.equal((await c.call('x', cmd)).code, 'STORAGE')
+  assert.equal(attempts.length, previous + 1)
+  assert.equal(c.data(), null)
 })

@@ -23,6 +23,45 @@ function accountId(appId, openId) {
   return 'u' + sha256(appId + ':' + openId).slice(0, 32)
 }
 
+const busy = () => new RuleError('BUSY', '当前操作较多，请稍后刷新核对进度')
+async function writeTransaction(db, work) {
+  const started = Date.now()
+  for (let round = 0; ; round++) {
+    try {
+      // The pinned SDK accepts a *retry* count as argument two. Delay only
+      // after it releases the transaction, never inside a snapshot.
+      return await db.runTransaction(work, 4)
+    } catch (error) {
+      if (
+        error?.code !== 'DATABASE_TRANSACTION_CONFLICT' &&
+        error?.errCode !== 'DATABASE_TRANSACTION_CONFLICT'
+      )
+        throw error
+      if (round >= 1 || Date.now() - started > 6000) throw busy()
+      await new Promise((resolve) => setTimeout(resolve, randomInt(25, 151)))
+    }
+  }
+}
+async function consistentRead(db, load, hydrate) {
+  let stored = await load(db)
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return { stored, state: await hydrate(db, stored) }
+    } catch (error) {
+      if (!(error instanceof RuleError) || error.code !== 'STORAGE') throw error
+      const latest = await load(db)
+      // A stable snapshot with bad bytes is a real storage problem. Never
+      // suppress it or combine an old authorization with newer chunks.
+      if (
+        latest.revision === stored.revision &&
+        latest.workspace?.project?.digest === stored.workspace?.project?.digest
+      )
+        throw error
+      if (attempt >= 2) throw busy()
+      stored = latest
+    }
+  }
+}
 function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) {
   return async function main(input) {
     try {
@@ -78,16 +117,15 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
             '请联系项目管理员分配任务范围',
           )
         }
-        return expand(source, appId, snapshot(stored))
+        return expand(source, appId, snapshot(stored), input.type === 'workspaceUndo')
       }
       if (readOnly(input?.type)) {
-        const stored = await load(db)
-        const state = await hydrate(db, stored)
+        const { stored, state } = await consistentRead(db, load, hydrate)
         return withUsage(stored, request(state, context(), input).reply)
       }
       // Capacity, qualification changes, check-in attempts and the ledger share one
       // transaction boundary. The callback can be retried, so it has no external effects.
-      return await db.runTransaction(async (tx) => {
+      return await writeTransaction(db, async (tx) => {
         const stored = await load(tx)
         const current = await hydrate(tx, stored)
         const { state, reply } = request(current, context(), input)

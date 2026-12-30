@@ -75,14 +75,26 @@ function cloud() {
     version = 0,
     retries = 0,
     fail = ''
+  let onChunk
+  const hits = []
   const docs = (map) => ({
     collection(name) {
       assert.equal(name, 'volunkit')
       return {
         doc(id) {
           return {
-            get: async () => ({ data: copy(map.get(id) || null) }),
+            get: async () => {
+              hits.push('get:' + id)
+              if (onChunk && id.startsWith('project_live_')) {
+                const next = onChunk
+                onChunk = null
+                await next()
+                return { data: copy(records.get(id) || null) }
+              }
+              return { data: copy(map.get(id) || null) }
+            },
             set: async ({ data }) => {
+              hits.push('set:' + id)
               if (fail === id) throw Error('private data')
               assert.ok(sizeOf(data) <= MAX_BYTES)
               map.set(id, copy(data))
@@ -96,7 +108,7 @@ function cloud() {
   const db = {
     collection: (name) => docs(records).collection(name),
     async runTransaction(work) {
-      for (let attempt = 0; attempt < 10; ++attempt) {
+      for (let attempt = 0; attempt < 3; ++attempt) {
         const before = version
         const batch = new Map(records)
         const result = await work(docs(batch))
@@ -108,7 +120,7 @@ function cloud() {
         version++
         return result
       }
-      throw Error('too many tests in flight')
+      throw Object.assign(new Error('transaction exhausted'), { code: 'DATABASE_TRANSACTION_CONFLICT' })
     },
   }
   async function send(id, type, fields = {}) {
@@ -155,6 +167,10 @@ function cloud() {
     admin,
     enroll,
     grant,
+    onChunk: (fn) => {
+      onChunk = fn
+    },
+    hits,
     docs: () => records,
     fail: (id) => {
       fail = id
@@ -353,7 +369,11 @@ test('shards over 800 KiB commit atomically, survive a separate membership chang
   const returned = pack(file.project, file.history, 'offline', 'wechat')
   const install = await c.admin('workspaceInstall', { project: returned })
   assert.ok(c.docs().has('project_undo_0'))
+  c.hits.length = 0
+  await c.admin('workspaceView')
+  assert.ok(!c.hits.some((key) => key.startsWith('get:project_undo_')))
   await c.admin('workspaceUndo', { key: install.workspace.undo })
+  assert.ok(c.hits.includes('get:project_undo_0'))
   assert.ok(!c.docs().has('project_undo_0'))
   assert.deepEqual((await c.admin('workspaceExport')).project, file.project)
   const tooLarge = copy(project)
@@ -440,4 +460,59 @@ test('WeChat requires explicit revocation, current access version and a second b
   )
   await c.admin('workspaceGrant', { ...second, bind: true, revision: after.batches[0].revision })
   assert.equal((await c.ok('two', 'workspaceView')).workspace.rows[0].mine, true)
+})
+test('a concurrent project commit between manifest and chunk reads reloads the authorized snapshot', async () => {
+  const c = cloud()
+  await c.admin('workspaceInstall', { project: sample(1250) })
+  await c.enroll('helper', '小青')
+  await c.grant('helper', 'worker', '小青')
+  const w = (await c.ok('helper', 'workspaceView')).workspace
+  c.onChunk(async () => c.ok('helper', 'workspaceAct', act(w, { type: 'claim', id: 1 })))
+  const view = await c.ok('helper', 'workspaceView')
+  assert.equal(view.workspace.revision, w.revision + 1)
+  assert.equal(view.workspace.rows[0].mine, true)
+  c.onChunk(async () => {
+    await c.ok(
+      'helper',
+      'workspaceAct',
+      act(view.workspace, { type: 'progress', id: 1, stage: 'active' }),
+    )
+    await c.admin('workspaceRevoke', { userId: who('helper') })
+  })
+  assert.equal((await c.send('helper', 'workspaceView')).code, 'FORBIDDEN')
+})
+test('old project pointers are readable and subsequent saves update only changed fragments', async () => {
+  const { save, expand, snapshot } = require('../cloudfunctions/volunkit/storage')
+  const c = cloud()
+  const project = sample(1250)
+  await c.admin('workspaceInstall', { project })
+  const docs = c.docs()
+  const disk = docs.get('deployment').state
+  const meta = disk.workspace.project
+  assert.ok(meta.parts.length > 1)
+  meta.format = 'volunkit-chunks-1'
+  delete meta.parts
+  for (let i = 0; i < meta.count; i++) docs.get('project_live_' + i).digest = meta.digest
+  assert.deepEqual((await c.admin('workspaceExport')).project, project)
+  await c.enroll('helper', '小青')
+  await c.grant('helper', 'worker', '小青')
+  const stored = c.docs().get('deployment').state
+  assert.equal(stored.workspace.project.format, 'volunkit-chunks-2')
+  const writes = []
+  const db = {
+    collection: () => ({
+      doc: (id) => ({
+        get: async () => ({ data: c.docs().get(id) }),
+        set: async ({ data }) => {
+          writes.push(id)
+          c.docs().set(id, data)
+        },
+      }),
+    }),
+  }
+  const full = await expand(db, appId, snapshot(stored))
+  full.workspace.project.title = '守护绿地'
+  await save(db, appId, stored, full)
+  assert.deepEqual(writes, ['project_live_0', 'deployment'])
+  assert.deepEqual((await c.admin('workspaceExport')).project, full.workspace.project)
 })

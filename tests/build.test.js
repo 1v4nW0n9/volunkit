@@ -554,3 +554,22 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   assert.doesNotMatch(adminPage.render().text, /已暂停写入/)
   assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
 })
+test('mini program backs off only on BUSY or transport errors and reuses the mutation ID', async () => {
+  const sent = []
+  let ready = false
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init() {},
+    async callFunction({ data }) {
+      sent.push(copy(data))
+      return { result: ready && sent.length === 2 ? { ok: true } : { ok: false, code: 'BUSY' } }
+    },
+  })
+  assert.equal((await mini.app.api.call({ type: 'read' })).code, 'BUSY')
+  assert.equal(sent.length, 3)
+  assert.equal(new Set(sent.map((x) => x.requestId)).size, 1)
+  sent.length = 0
+  ready = true
+  assert.equal((await mini.app.api.call({ type: 'read' })).ok, true)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].requestId, sent[1].requestId)
+})

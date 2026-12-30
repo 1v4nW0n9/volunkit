@@ -43,6 +43,8 @@ function miniRuntime(root, cloud) {
     wx,
     console,
     window: {},
+    setTimeout,
+    clearTimeout,
     App: (value) => {
       app = value
     },

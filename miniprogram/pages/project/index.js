@@ -25,7 +25,11 @@ Page({
   },
   async send(cmd) {
     const binding = cmd.type === 'workspaceGrant' && !cmd.bind
-    const reply = await app.run(this, cmd, '', binding ? ['BIND'] : [])
+    const reply = await app.run(this, cmd, '', binding ? ['BIND'] : ['BUSY'])
+    if (reply?.code === 'BUSY') {
+      if (!this.timer) app.error(this, reply.message)
+      return
+    }
     if (binding && reply?.code === 'BIND') {
       if (await ask('接续已有代号', reply.message, '确认接续')) return this.send({ ...cmd, bind: true })
       return
