@@ -79,6 +79,9 @@ function artwork(config, dir) {
 
 function bundle(entry, options = {}) {
   const result = esbuild.buildSync({
+    // Keep bundled module paths relative to this repository, even if an
+    // organizer or a review tool launches the builder from another folder.
+    absWorkingDir: root,
     entryPoints: [join(entry)],
     write: false,
     bundle: true,

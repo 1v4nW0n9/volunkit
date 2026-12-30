@@ -18,6 +18,17 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 test('the checked-in launcher matches the examples-only build, has no external assets and retains the MIT notices', () => {
   assert.equal(digest(file), digest(sampleBuild()), '请运行 npm run kit 更新样例入口')
+  const external = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      'process.stdout.write(require(process.argv[1]).sampleBuild())',
+      require.resolve('../tools/kit'),
+    ],
+    { cwd: os.tmpdir(), maxBuffer: 3 * 1024 * 1024 },
+  )
+  assert.equal(external.status, 0, String(external.error || external.stderr))
+  assert.equal(digest(external.stdout), digest(file), '离线发布文件不应包含调用目录')
   assert.ok(file.length < 2 * 1024 * 1024)
   assert.ok(html.includes('Arjun Barrett') && html.includes('Permission is hereby granted'))
   assert.ok(!/<script[^>]+src=|<link[^>]+href=/i.test(html))
