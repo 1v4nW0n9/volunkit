@@ -57,7 +57,7 @@ CloudBase 自 2026 年 10 月 30 日起调整了新建环境的数据库选项�
 npm run check
 npm run build:cloud
 node tools/compile.js dist/cloud/miniprogram
-npm ci --prefix dist/cloud/cloudfunctions/volunkit --omit=dev
+npm ci --prefix dist/cloud/cloudfunctions/volunkit --omit=dev --ignore-scripts
 npm audit --prefix dist/cloud/cloudfunctions/volunkit --omit=dev
 ```
 
@@ -104,6 +104,8 @@ npm audit --prefix dist/cloud/cloudfunctions/volunkit --omit=dev
 换班时，管理员选择「按人交班 → 检查本批分工」，按人和组查看未完成量与异常数。输入有本组执行权限的接班代号，或留空让原任务重新开放认领。已完成记录及异常说明保留。移交任务和撤销成员权限分开办理。
 
 ## 真机验收
+
+请先按[云端并发契约和依赖复核](cloud-contract.md)在隔离环境验证实际数据库。
 
 在测试云环境与体验版上使用虚构数据。不同账号操作后，下拉刷新获取最新状态。不要用真实活动数据试验取消、权限或故障恢复。
 

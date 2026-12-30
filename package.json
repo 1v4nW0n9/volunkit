@@ -17,6 +17,8 @@
     "web": "node dist/web/server.cjs",
     "test": "node --test --test-isolation=none tests/*.test.js",
     "test:ui": "playwright test",
+    "check:sdk": "node tools/check-cloud.cjs",
+    "contract:build": "node tools/contract/build.js",
     "check:mini": "node tools/compile.js dist/local/miniprogram",
     "check": "npm run test && npm run build && npm run check:mini",
     "format": "prettier --write ."

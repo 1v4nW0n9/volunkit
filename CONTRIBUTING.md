@@ -13,11 +13,15 @@ Issue、PR、附件和提交历史对所有人可见。请勿上传真实名单�
 建议安装 Node.js 24 LTS 和随附的 npm。首次安装依赖需要访问 npm 仓库。根目录、云函数和[可选的第三方实验](labs/reuse/README.md)各自拥有锁文件。
 
 ```sh
-npm ci
+npm ci --ignore-scripts
+npm ci --prefix cloudfunctions/volunkit --ignore-scripts --omit=dev
+npm run check:sdk
 npm run check
 npx playwright install chromium
 npm run test:ui
 ```
+
+[自动化检查](.github/workflows/check.yml)验证三份锁文件、真实 SDK 初始化、微信测试函数构建、业务与浏览器回归，并对比公共离线入口。真实数据库验证步骤见[云端验收](docs/cloud-contract.md)。
 
 只验证公共代码时，无需创建 `private/`。如要修改团队配置，先执行 `npm run init`。浏览器测试只用 [examples/](examples/) 中的虚构数据，在 `.local/` 中构建独立的临时工程，结束后清理。测试和截图不会读取已有的 `dist/` 团队页面。
 
