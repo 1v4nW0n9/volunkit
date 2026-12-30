@@ -1,14 +1,11 @@
 // Platform-free constraints shared by live WeChat activities and work batches.
-const { ensure, keys, integer, oneOf } = require('./validate')
+const { ensure, keys, integer, oneOf, singleLine, noteText } = require('./validate')
 const stages = ['pending', 'active', 'issue', 'done']
 const partyKeys = ['requester', 'beneficiary', 'notify', 'confirmer']
 
 function label(value, title, max = 48, optional = false) {
   ensure(
-    typeof value === 'string' &&
-      value.trim().length <= max &&
-      (optional || value.trim()) &&
-      !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value),
+    singleLine(value) && value.trim().length <= max && (optional || value.trim()),
     'TEXT',
     `请检查${title}，限 ${max} 个字符，无换行`,
   )
@@ -70,7 +67,7 @@ function receipt(input) {
   return {
     by: label(input.by, '经手人', 64),
     at: integer(input.at, '交付时间', 1, 8640000000000000),
-    note: label(input.note, '结果说明', 100, true),
+    note: noteText(input.note, '结果说明', 100, 'TEXT'),
     confirmedBy: label(input.confirmedBy, '确认人代号', 48, true),
   }
 }

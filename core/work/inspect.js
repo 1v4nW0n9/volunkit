@@ -1,4 +1,4 @@
-const { ensure, keys, parseTime, localTime, RuleError } = require('../validate')
+const { ensure, keys, parseTime, localTime, RuleError, singleLine } = require('../validate')
 const { parties, capacity, approvedMinutes } = require('../service')
 const { forms, normalize, table, interval, formulaMark } = require('./plan')
 
@@ -73,10 +73,7 @@ function population(batch, kind) {
     if (!code) errors.push('缺少编号')
     else if (names.get(code) > 1) errors.push('编号重复，请核对原始记录')
     if (
-      Object.entries(f).some(
-        ([k, v]) =>
-          (k !== 'skills' && v.length > 48) || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v),
-      )
+      Object.entries(f).some(([k, v]) => (k !== 'skills' && v.length > 48) || !singleLine(row.values[k]))
     )
       errors.push('字段过长、含换行或控制字符')
     if (Object.values(f).some((v) => v.includes(formulaMark)))

@@ -21,13 +21,33 @@ function keys(value, fields, label) {
   }
 }
 
+// Test the *original* input: trim() can hide a leading newline or a BOM.
+const unsafeLine =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/
+function singleLine(value) {
+  return typeof value === 'string' && !unsafeLine.test(value)
+}
+// Only for displaying or transferring records accepted by older versions.
+function legacyLine(value, fallback = '') {
+  return value.replace(new RegExp(unsafeLine.source, 'g'), ' ').trim() || fallback
+}
+function noteText(value, label, max, code = 'INVALID') {
+  ensure(typeof value === 'string', code, '请填写' + label)
+  const clean = value.replace(/\r\n?/g, '\n')
+  ensure(
+    clean.trim().length <= max && clean.split('\n').every(singleLine),
+    code,
+    label + '过长或含不可见字符',
+  )
+  return clean.trim()
+}
 function text(value, label, max = 40, min = 1) {
   ensure(typeof value === 'string', 'INVALID', '请填写' + label)
   const clean = value.trim()
   ensure(
-    clean.length >= min && clean.length <= max && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(clean),
+    clean.length >= min && clean.length <= max && singleLine(value),
     'INVALID',
-    label + '应为 ' + min + ' 至 ' + max + ' 个字符',
+    label + '应为 ' + min + ' 至 ' + max + ' 个字符，不能含换行或不可见字符',
   )
   return clean
 }
@@ -86,6 +106,9 @@ module.exports = {
   object,
   keys,
   text,
+  singleLine,
+  legacyLine,
+  noteText,
   integer,
   oneOf,
   identifier,

@@ -198,7 +198,7 @@ function work(batch, cmd, revision, ctx) {
     if (cmd.type === 'progress') {
       row.task = progress(task, cmd, ctx)
       const delivery = row.task.delivery
-      message = `需求 ${item.id} · ${status(batch.plan, task.stage)} → ${status(batch.plan, cmd.stage)}${delivery?.note ? ' · ' + delivery.note : ''}`
+      message = `需求 ${item.id} · ${status(batch.plan, task.stage)} → ${status(batch.plan, cmd.stage)}${delivery?.note ? ' · ' + delivery.note.replace(/\n/g, ' ') : ''}`
     } else {
       ensure(task.stage !== 'done', 'TASK', '已完成的任务不能再指派')
       if (cmd.type === 'claim') ensure(!task.owner, 'TASK', '任务已被认领')

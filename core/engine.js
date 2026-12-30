@@ -1,4 +1,15 @@
-const { ensure, copy, text, integer, oneOf, bool, object, parseTime } = require('./validate')
+const {
+  ensure,
+  copy,
+  text,
+  integer,
+  oneOf,
+  bool,
+  object,
+  parseTime,
+  noteText,
+  legacyLine,
+} = require('./validate')
 const rules = require('./rules')
 const { snapshot } = require('./config')
 const service = require('./service')
@@ -163,7 +174,7 @@ function eventFields(cmd, now) {
   return {
     title: text(cmd.title, '活动名称', 48),
     location: text(cmd.location, '集合地点', 64),
-    note: text(cmd.note === undefined ? '' : cmd.note, '活动说明', 500, 0),
+    note: noteText(cmd.note === undefined ? '' : cmd.note, '活动说明', 500),
     startsAt,
   }
 }
@@ -307,7 +318,10 @@ function reserve(state, ctx, cmd, user, event) {
     const row = event.shift.bookings.find((b) => b.id === cmd.bookingId && b.status === 'confirmed')
     ensure(row, 'NOT_FOUND', '没有这笔有效预约')
     oneOf(cmd.stage, ['issue', 'done'], '参与结果')
-    row.task = service.progress(row.task || service.newTask(), cmd, { actor: user.name, now: ctx.now })
+    row.task = service.progress(row.task || service.newTask(), cmd, {
+      actor: legacyLine(user.name, '活动负责人'),
+      now: ctx.now,
+    })
     notify(
       state,
       ctx,

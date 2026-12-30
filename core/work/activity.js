@@ -1,8 +1,8 @@
-const { ensure, localTime, copy } = require('../validate')
+const { ensure, localTime, copy, legacyLine } = require('../validate')
 const { parties, newTask } = require('../service')
 const rules = require('../rules')
 const { checkContext, userFor } = require('../engine')
-const { defaults } = require('./plan')
+const { defaults, formulaMark } = require('./plan')
 const { entry, create, note } = require('./project')
 const { restore } = require('./portable')
 
@@ -20,11 +20,12 @@ function fromActivity(state, ctx, eventId) {
   const { team } = ctx.config
   const audience = event.rules.audience
   const family = audience?.unit === 'household'
-  const actor = { actor: user.name || '管理员', now: ctx.now }
+  const clean = (s, fallback) => legacyLine(s.split(formulaMark).join(' '), fallback)
+  const actor = { actor: clean(user.name, '管理员'), now: ctx.now }
   const plan = {
     ...defaults(family ? 'family' : 'individual'),
-    role: event.rules.staff.role,
-    resource: event.rules.name,
+    role: clean(event.rules.staff.role, '工作人员'),
+    resource: clean(event.rules.name, '活动'),
     limit: audience?.capacity.people || 0,
     children: audience?.capacity.children || 0,
     hours: event.rules.settlement.hours === 'approved_minutes',
@@ -32,32 +33,46 @@ function fromActivity(state, ctx, eventId) {
     from: event.rules.opening.leadMinutes
       ? localTime(event.startsAt - event.rules.opening.leadMinutes * 60000)
       : '',
-    notice: event.location,
+    notice: clean(event.location),
   }
   const p = create(
     {
       id: 'activity_' + team.key + '_' + event.id,
       teamKey: team.key,
-      team: team.brand.team,
+      team: clean(team.brand.team, '原团队'),
       color: team.theme.primary,
       sample: !!ctx.demo,
-      title: team.brand.headline,
-      name: event.title,
+      title: clean(team.brand.headline, '活动交接'),
+      name: clean(event.title, event.id),
       plan,
     },
     actor,
   )
   const batch = p.batches[0]
   for (const booking of event.shift.bookings.filter((b) => b.status === 'confirmed')) {
+    const reference = clean(booking.name, booking.id)
+    const links = Object.fromEntries(
+      Object.entries(booking.parties || {}).map(([key, v]) => [key, clean(v)]),
+    )
     const values = {
       code: booking.id,
-      reference: booking.name,
-      area: event.rules.name,
-      ...(booking.parties || parties({}, booking.name)),
+      reference,
+      area: plan.resource,
+      ...parties(links, reference),
       ...(family ? { adults: String(booking.adults), children: String(booking.children) } : {}),
     }
     const row = entry(plan, 'demands', batch.demands.length + 1, 1, 'activity', { values })
     row.task = copy(booking.task || newTask())
+    if (row.task.delivery) {
+      const d = row.task.delivery
+      d.by = clean(d.by, '活动负责人')
+      d.confirmedBy = clean(d.confirmedBy)
+      d.note =
+        d.note
+          .split('\n')
+          .map((s) => clean(s))
+          .join('\n') || (row.task.stage === 'issue' ? '请核对原活动记录' : '')
+    }
     batch.demands.push(row)
   }
   const slots = []
@@ -66,8 +81,8 @@ function fromActivity(state, ctx, eventId) {
     const id = batch.volunteers.length + 1
     const values = {
       code: participant.id,
-      name: member.name,
-      skills: event.rules.staff.requires.map((k) => event.qualificationNames[k]).join('、'),
+      name: clean(member.name, participant.id),
+      skills: event.rules.staff.requires.map((k) => clean(event.qualificationNames[k])).join('、'),
     }
     batch.volunteers.push(entry(plan, 'volunteers', id, 1, 'activity', { values }))
     const paid = participant.outcome?.minutes
@@ -79,17 +94,19 @@ function fromActivity(state, ctx, eventId) {
       at: paid ? participant.outcome.at : null,
     })
   }
-  if (slots.length)
+  // An uncapped event can exceed a single shift. Keep stable person IDs
+  // and count the event's minimum only once.
+  for (let offset = 0; offset < slots.length; offset += 500)
     batch.shifts.push({
-      id: 1,
+      id: batch.shifts.length + 1,
       role: plan.role,
       area: '',
       start: localTime(event.startsAt),
       requires: '',
       minutes: event.rules.minutes,
-      minimum: event.rules.staff.minimum,
+      minimum: offset === 0 ? event.rules.staff.minimum : 0,
       maximum: event.rules.staff.maximum ?? 500,
-      slots,
+      slots: slots.slice(offset, offset + 500),
     })
   p.audit[0] = note(1, actor, '从活动转入有效预约、已确认岗位及已核定分钟，原活动继续独立运行')
   return restore(p)

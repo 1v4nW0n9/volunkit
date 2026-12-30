@@ -403,3 +403,98 @@ test('interleaved household bookings, withdrawals and pauses agree with an indep
   }
   assert.ok(successes > 20 && releases > 20)
 })
+test('activity and work labels reject control, directional and invisible characters before trimming', () => {
+  const { label } = require('../core/service')
+  const { inspect } = require('../core/work/inspect')
+  const f = fixture(),
+    token = f.open()
+  const event = { templateId: 'family_tour', title: '课程', location: '河畔', start: '2027-04-10 09:00' }
+  for (const mark of [
+    '\t',
+    '\n',
+    '\r',
+    '\u0085',
+    '\u202e',
+    '\u200f',
+    '\u200b',
+    '\u200d',
+    '\u2066',
+    '\u2060',
+    '\ufeff',
+    '\u2028',
+  ]) {
+    const name = '甲' + mark + '乙'
+    f.throws(() => f.send('fresh-guest', 'apply', { name }), 'INVALID')
+    f.throws(() => f.reserve(token, 'outsider', { name, adults: 1, children: 1 }), 'INVALID')
+    f.throws(() => f.send('owner', 'create', { ...event, title: name }), 'INVALID')
+    f.throws(() => f.send('owner', 'create', { ...event, location: mark + '河畔' }), 'INVALID')
+    assert.throws(() => label(name, '称呼'), { code: 'TEXT' })
+    assert.equal(
+      inspect(
+        {
+          volunteers: [{ id: 1, values: { code: 'v1', name, skills: '', from: '', until: '' } }],
+          plan: { shifts: true },
+        },
+        'volunteers',
+      ).issues.length,
+      1,
+    )
+  }
+  f.throws(() => f.send('owner', 'create', { ...event, note: '\u202e危险' }), 'INVALID')
+  assert.equal(f.send('owner', 'create', { ...event, note: '第一段\r\n第二段' }).ok, true)
+})
+test('legacy names never block participation receipts or project export; stored originals remain intact', () => {
+  const { fromActivity } = require('../core/work/activity')
+  const { demoContext } = require('../demo/local')
+  const { inspect } = require('../core/work/inspect')
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token)
+  const stored = f.state().events.find((e) => e.id === f.family)
+  stored.title = '春\u200b游'
+  stored.location = '河\t岸'
+  stored.shift.bookings[0].name = '甲\u202e\n乙'
+  stored.shift.bookings[0].parties = {
+    requester: '甲\u202e\n乙',
+    beneficiary: '\t',
+    notify: '甲\u200b乙',
+    confirmer: '甲',
+  }
+  f.state().members.find((m) => m.id === 'owner').name = '领\t队'
+  f.state().members.find((m) => m.id === 'member').name = '员\n工'
+  f.act('owner', 'start')
+  f.act('owner', 'deliver', {
+    bookingId: stored.shift.bookings[0].id,
+    stage: 'done',
+    note: '到场\n确认',
+  })
+  const before = copy(f.state())
+  const p = fromActivity(f.state(), demoContext(f.config, 'owner', f.now()), f.family)
+  const report = inspect(p.batches[0])
+  assert.equal(report.done, 1)
+  assert.equal(report.issues.length, 0)
+  assert.ok(report.ready[0].parties.beneficiary)
+  assert.doesNotMatch(JSON.stringify(p), /[\u202e\u200b]|\\t/)
+  assert.deepEqual(f.state(), before)
+})
+test('activity exports split more than 500 confirmed volunteers across simultaneous shifts', () => {
+  const { fromActivity } = require('../core/work/activity')
+  const { demoContext } = require('../demo/local')
+  const f = fixture()
+  f.open()
+  const e = f.state().events.find((e) => e.id === f.family)
+  e.rules.staff.maximum = null
+  const entry = e.shift.participants.find((p) => p.status === 'confirmed')
+  e.shift.participants = Array.from({ length: 501 }, (_, i) => {
+    const userId = 'large' + i
+    f.state().members.push({ id: userId, name: userId })
+    return { ...entry, id: 'p' + i, userId }
+  })
+  const b = fromActivity(f.state(), demoContext(f.config, 'owner', f.now()), f.family).batches[0]
+  assert.equal(b.volunteers.length, 501)
+  assert.deepEqual(
+    b.shifts.map((s) => s.slots.length),
+    [500, 1],
+  )
+  assert.equal(b.shifts[1].slots[0].person, 501)
+})
