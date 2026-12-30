@@ -23,7 +23,8 @@ function keys(value, fields, label) {
 
 // Test the *original* input: trim() can hide a leading newline or a BOM.
 const unsafeLine =
-  /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/
+  // oxlint-disable-next-line no-control-regex -- deny control characters before trimming
+  /\u034f|[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/
 function singleLine(value) {
   return typeof value === 'string' && !unsafeLine.test(value)
 }

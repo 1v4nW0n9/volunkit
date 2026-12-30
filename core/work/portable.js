@@ -25,7 +25,7 @@ function restoreRows(raw, kind, batch, revision) {
   const enabledTable = enabled(batch.plan).includes(kind)
   const cleared = new Set(kind === 'demands' ? batch.cleared?.map((r) => r.id) : [])
   let expected = 1
-  return list(raw, enabledTable ? MAX_ROWS : 0, '项目明细').map((data, i) => {
+  return list(raw, enabledTable ? MAX_ROWS : 0, '项目明细').map((data) => {
     const task = kind === 'demands'
     keys(
       data,

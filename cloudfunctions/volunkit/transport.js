@@ -189,7 +189,7 @@ function files({ db, appId, actorId, admin, clock, load, diagnose }) {
       }
     }
     if (input?.parts === true && fileReads.includes(input.type)) {
-      const { parts, ...command } = input
+      const { parts: _parts, ...command } = input
       return { command, finish: outgoing }
     }
     return { command: input }

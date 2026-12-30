@@ -85,7 +85,7 @@ function describe(state, ctx, user, page = 0) {
       rows: reviewRows(batch, true),
     }
   } else view = scopedView(w.project, grant, ctx.now, ctx.reportFor)
-  if (view.rows) {
+  if ('rows' in view) {
     const pages = Math.max(1, Math.ceil(view.rows.length / PAGE_SIZE))
     const offset = Math.min(pages - 1, integer(page, '任务页', 0, 10000))
     Object.assign(view, {

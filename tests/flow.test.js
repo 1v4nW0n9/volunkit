@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { defaults, fixture } = require('./fixture')
+const { fixture } = require('./fixture')
 const { copy } = require('../core/validate')
 
 test('a guest has no public directory and cannot inspect a guessed event', () => {

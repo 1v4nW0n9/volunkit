@@ -22,7 +22,7 @@ function fake(detect) {
   return {
     ...source(docs),
     docs,
-    async runTransaction(work, n) {
+    async runTransaction(work, _retries) {
       for (let i = 0; i < 3; i++) {
         const snapshot = new Map(docs),
           before = revision

@@ -149,7 +149,7 @@ function scopedView(project, grant, now, reportFor = inspect) {
   if (grant.role === 'desk' || grant.role === 'planner')
     return { ...head, actor: grant.actor, project: projection(project, batch, grant.role) }
   if (grant.role === 'intake') {
-    const { code, ...fields } = table(plan, 'demands').fields
+    const { code: _code, ...fields } = table(plan, 'demands').fields
     return {
       ...head,
       open: open(batch, now),

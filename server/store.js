@@ -21,6 +21,10 @@ const manage = ['issue', 'revoke', 'revise', 'reset']
 const moving = ['install', 'preflight', 'pause', 'download', 'resume', 'rollback']
 const ops = ['view', 'sync', 'signin', 'activate', 'logout', 'apply', ...manage, ...moving]
 
+function readJSON(value) {
+  if (typeof value !== 'string') throw new Error('Stored JSON must be text')
+  return JSON.parse(value)
+}
 function store(file, adminKey, clock = Date.now) {
   const db = new DatabaseSync(file)
   db.exec(`
@@ -42,19 +46,19 @@ function store(file, adminKey, clock = Date.now) {
     return db
       .prepare('SELECT target FROM recent ORDER BY revision')
       .all()
-      .map((row) => JSON.parse(row.target))
+      .map((row) => readJSON(row.target))
   }
   const saveTravel = (travel, undo = null) =>
     db
       .prepare('UPDATE control SET travel=?,undo=?')
       .run(JSON.stringify({ ...travel, since: version() + 1 }), undo)
-  const version = () => db.prepare('SELECT cursor FROM control').get().cursor
+  const version = () => Number(db.prepare('SELECT cursor FROM control').get().cursor)
   const permissionsChanged = () =>
     db.exec("UPDATE control SET travel=json_set(travel,'$.accessSince',cursor+1)")
   const activate = () => db.exec('UPDATE control SET undo=NULL WHERE undo IS NOT NULL')
   const travelState = () => {
     const row = db.prepare('SELECT travel,undo IS NOT NULL AS canUndo FROM control').get()
-    return { ...JSON.parse(row.travel), canUndo: !!row.canUndo }
+    return { ...readJSON(row.travel), canUndo: !!row.canUndo }
   }
   fetchProject()
 
@@ -97,15 +101,21 @@ function store(file, adminKey, clock = Date.now) {
       .prepare('SELECT digest,result FROM receipts WHERE link=? AND requestId=?')
       .get(grant.id, requestId)
     if (previous) {
-      ensure(timingSafeEqual(previous.digest, digest), 'REPLAY', '操作编号已用于其他请求')
-      return { project, result: { ...JSON.parse(previous.result), replayed: true } }
+      ensure(
+        previous.digest instanceof Uint8Array &&
+          previous.digest.length === digest.length &&
+          timingSafeEqual(previous.digest, digest),
+        'REPLAY',
+        '操作编号已用于其他请求',
+      )
+      return { project, result: { ...readJSON(previous.result), replayed: true } }
     }
-    let encoded
+    const encoded = new WeakMap()
     const ctx = {
       now,
       reportFor,
       encoded: (project, json) => {
-        encoded = { project, json }
+        encoded.set(project, json)
       },
       actor: grant.actor,
       pick: (n) => randomInt(n),
@@ -124,7 +134,7 @@ function store(file, adminKey, clock = Date.now) {
       result = updated.result
     }
     activate()
-    persist(project, encoded?.project === project ? encoded.json : undefined)
+    persist(project, encoded.get(project))
     const target = effect(grant, body.data, project.revision)
     db.prepare('INSERT INTO recent VALUES(?,?)').run(project.revision, JSON.stringify(target))
     db.prepare('DELETE FROM recent WHERE revision<=?').run(project.revision - WINDOW)
@@ -191,7 +201,7 @@ function store(file, adminKey, clock = Date.now) {
     } else {
       const undo = db.prepare('SELECT undo FROM control').get().undo
       ensure(undo && body.cursor === version(), 'STALE', '请刷新核对。开始工作或授权后不能回退')
-      const prev = JSON.parse(undo)
+      const prev = readJSON(undo)
       if (prev.received) db.prepare('DELETE FROM received WHERE id=?').run(prev.received)
       members.revokeAll()
       saveTravel(prev.travel)

@@ -145,7 +145,6 @@ function schedule(batch, cmd, ctx) {
   if (cmd.type === 'addShift') {
     const shift = { id: batch.shifts.length + 1, ...definition(cmd.shift), slots: [] }
     batch.shifts.push(shift)
-    const interval = prepare(shift)
     return '新增班次 ' + shift.id + ' · ' + shift.role
   }
   if (cmd.type === 'schedule') {

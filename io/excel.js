@@ -184,6 +184,7 @@ function letters(index) {
 const escape = (s) =>
   String(s ?? '')
     .replace(/_x(?=[\da-f]{4}_)/gi, '_x005F_x')
+    // oxlint-disable-next-line no-control-regex -- replace illegal XML controls
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '�')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -194,6 +195,7 @@ function worksheet(rows) {
   const widths = rows[0].map((_, i) => {
     const lengths = rows
       .slice(0, 200)
+      // oxlint-disable-next-line no-control-regex -- use the full ASCII range in the width estimate
       .map((r) => String(r[i] ?? '').replace(/[^\x00-\xff]/g, 'aa').length)
     const w = Math.min(48, Math.max(12, ...lengths) + 4)
     return `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"${rows.length === 1 ? ' style="2"' : ''}/>`
@@ -224,6 +226,7 @@ const stylesXml = `<styleSheet xmlns="${XMLNS}">
 // No macros, formulas, HTML or external references. All user-supplied values,
 // including strings starting with "=" and identifiers like "002", stay text.
 function writeExcel(sheets) {
+  /** @type {Record<string, Uint8Array>} */
   const files = {}
   const add = (name, body) => {
     files[name] = strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + body)
