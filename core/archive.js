@@ -1,4 +1,5 @@
 const { ensure, keys, copy, integer, localTime, text, bool } = require('./validate')
+const { handoffRow, operatorLabel } = require('./event-helpers')
 const { checkContext } = require('./engine')
 const { replay, record, signature } = require('./history')
 const { memberOf, pendingResults } = require('./rules')
@@ -83,7 +84,28 @@ function verifyCredits(event, records) {
   ensure(!credits.size, 'STORAGE', '服务记录缺少对应活动人次，请核对备份')
 }
 function details(state, entry, event, page) {
+  const handoffs = event.handoffs || (event.lastTakeover ? [event.lastTakeover] : [])
+  const notes = [
+    ['核对纸质名单', event.paperRoster],
+    ['补录开场', event.paperStart, event.beganAt],
+    ['延迟开场', event.delay, event.delay?.until],
+    ['上次恢复', event.restoration],
+  ].flatMap(([kind, item, actual]) =>
+    item
+      ? [
+          {
+            kind,
+            name: operatorLabel(state, item.by),
+            detail: [actual && '开场 ' + localTime(actual), '登记于 ' + localTime(item.at), item.reason]
+              .filter(Boolean)
+              .join(' · '),
+          },
+        ]
+      : [],
+  )
   const rows = [
+    ...handoffs.map((item) => handoffRow(state, item)),
+    ...notes,
     ...event.shift.participants.map((p) => ({
       name: memberOf(state, p.userId).name,
       kind: event.rules.staff.role,
@@ -92,7 +114,22 @@ function details(state, entry, event, page) {
         p.checkedAt ? '签到 ' + localTime(p.checkedAt) : '无签到',
         p.outcome?.minutes ? p.outcome.minutes + ' 分钟' : '',
         p.outcome?.grant ? '已授予资质' : '',
-        p.amendment ? '补录 · ' + p.amendment.reason : '',
+        p.replacedBy &&
+          '替补人 ' +
+            operatorLabel(state, p.replacedBy) +
+            ' · ' +
+            localTime(p.endedAt) +
+            ' · 经办人 ' +
+            operatorLabel(state, p.by) +
+            ' · ' +
+            p.reason,
+        p.amendment &&
+          '补录于 ' +
+            localTime(p.amendment.recordedAt) +
+            ' · 经办人 ' +
+            operatorLabel(state, p.amendment.by) +
+            ' · ' +
+            p.amendment.reason,
       ]
         .filter(Boolean)
         .join(' · '),

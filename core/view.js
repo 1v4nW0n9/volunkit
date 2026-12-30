@@ -2,6 +2,7 @@ const { checkContext, userFor } = require('./engine')
 const { copy, localTime, ensure } = require('./validate')
 const r = require('./rules')
 const service = require('./service')
+const { handoffRow } = require('./event-helpers')
 const { grantFor } = require('./work/wechat')
 
 function roster(state, event) {
@@ -161,7 +162,10 @@ function projectEvent(state, ctx, event, user, token) {
         children: b.children,
       }))
   }
-  if (user.admin && event.lastTakeover) dto.lastTakeover = event.lastTakeover
+  if (user.admin && event.lastTakeover) {
+    const { name, kind, detail } = handoffRow(state, event.lastTakeover)
+    dto.lastTakeover = { ...event.lastTakeover, summary: [kind, name, detail].join(' · ') }
+  }
   if (can.takeover || can.offerHandoff) {
     dto.ownerId = event.ownerId
     dto.ownerVersion = event.lastTakeover?.revision || 0

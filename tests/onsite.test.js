@@ -259,3 +259,48 @@ test('a full outage can be reconciled after the planned end without opening live
     assert.equal((await cmd('openPaper', { reason })).code, 'STAGE')
   }
 })
+test('administrator can review routine and emergency changes, replacements and late evidence without publishing them to families or participants', () => {
+  const f = onsite()
+  f.change('newcomer', { roles: ['owner'] })
+  f.act('owner', 'offerHandoff', { userId: 'newcomer', reason: '原班交接' })
+  f.tick(60000)
+  f.act('admin', 'reviewHandoff', { proposal: f.event('admin').handoff.version, accept: true })
+  const summary = f.event('admin').lastTakeover.summary
+  assert.match(summary, /常规交接 · 乔安 → 夏天 · 申请于 .* · 审批人 .* · 原班交接/)
+  f.tick(60000)
+  f.act('admin', 'takeover', {
+    userId: 'owner',
+    previous: 'newcomer',
+    ownerVersion: f.event('newcomer').ownerVersion,
+    reason: '临时失联',
+  })
+  const ownerVersion = f.event().ownerVersion
+  f.act('owner', 'substitute', { out: 'member', userId: 'publisher', ownerVersion, reason: '现场缺员' })
+  const actual = localTime(f.now())
+  f.tick(60000)
+  f.act('owner', 'backfill', { userId: 'publisher', actual, ownerVersion, reason: '现场纸质依据' })
+  for (const id of ['guest', 'a', 'publisher', 'newcomer']) {
+    assert.doesNotMatch(JSON.stringify(f.event(id)), /现场缺员|现场纸质依据|临时失联|原班交接|审批人/)
+  }
+  f.act('owner', 'cancel', { reason: '停办', ownerVersion })
+  const admin = demoContext(f.config, 'admin', f.now())
+  const { state } = request(f.state(), admin, {
+    type: 'archiveEvent',
+    eventId: f.family,
+    revision: f.state().revision,
+    requestId: 'save-history',
+  })
+  const view = { type: 'archiveView', eventId: f.family, revision: state.revision }
+  const { rows } = request(state, admin, view).reply.archive
+  assert.deepEqual(
+    rows.slice(0, 2).map((row) => row.kind),
+    ['常规交接', '应急接管'],
+  )
+  assert.match(rows[1].detail, /经办人 .* · 临时失联/)
+  assert.ok(rows.some((row) => row.detail.includes('替补人') && row.detail.endsWith('现场缺员')))
+  const paper = rows.find((row) => row.detail.endsWith('现场纸质依据'))
+  assert.ok(paper.detail.includes('签到 ' + actual))
+  assert.ok(paper.detail.includes('补录于 ' + localTime(f.now())))
+  for (const id of ['guest', 'owner', 'publisher'])
+    assert.throws(() => request(state, demoContext(f.config, id, f.now()), view), { code: 'FORBIDDEN' })
+})

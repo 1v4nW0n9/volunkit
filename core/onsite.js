@@ -49,6 +49,8 @@ function ownership(state, ctx, cmd, user, event) {
   delete event.handoff
   event.creatorId ??= from
   event.ownerId = target.id
+  // An older installation retained just the most recent emergency transfer.
+  event.handoffs ??= event.lastTakeover ? [event.lastTakeover] : []
   event.lastTakeover = {
     from,
     to: target.id,
@@ -59,7 +61,6 @@ function ownership(state, ctx, cmd, user, event) {
     kind: reviewing ? 'routine' : 'emergency',
     ...(reviewing ? { requestedAt: proposal.at } : {}),
   }
-  event.handoffs ??= []
   event.handoffs.push(event.lastTakeover)
   const shift = event.shift
   if (event.stage === 'published') {

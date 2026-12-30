@@ -196,7 +196,7 @@ function detail(e) {
       ${roster(e)}
       ${e.paperRoster && html`<p class="small">纸质接续 · ${e.paperRoster.at} · ${e.paperRoster.reason}</p>`}
       ${e.paperStart && html`<p class="small">实际开场 ${e.began} · 补录于 ${e.paperStart.at} · ${e.paperStart.reason}</p>`}
-      ${e.lastTakeover && html`<p class="small">上次移交原因 · ${e.lastTakeover.reason}</p>`}
+      ${e.lastTakeover && html`<p class="small">最近移交 · ${e.lastTakeover.summary}</p>`}
       ${e.delayedTo && html`<p class="warning">延至 ${e.delayedTo} 开场，结束时间不变</p>`}
       ${e.handoff && html`<div class="note">交接待审 · ${e.handoff.name} · ${e.handoff.reason}${e.can.reviewHandoff && html`<div class="flex wrap">${button('rejectHandoff', '退回交接', 'light mini')}${button('approveHandoff', '批准交接', 'primary mini')}</div>`}</div>`}
       ${e.can.offerHandoff && e.successors.length > 0 && button('offerHandoff', '申请交接', 'soft mini', 'users')}

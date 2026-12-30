@@ -19,7 +19,7 @@
     <view wx:if="{{event.delayedTo}}" class="warning">延至 {{event.delayedTo}} 开场，结束时间不变</view>
     <view class="panel space" wx:if="{{event.can.takeover || event.can.offerHandoff || event.lastTakeover}}">
       <view class="title">负责人移交</view>
-      <view class="sub gap" wx:if="{{event.lastTakeover}}">上次移交原因 · {{event.lastTakeover.reason}}</view>
+      <view class="sub gap" wx:if="{{event.lastTakeover}}">最近移交 · {{event.lastTakeover.summary}}</view>
       <view wx:if="{{event.handoff}}" class="sub gap">待审批 · {{event.ownerName}} → {{event.handoff.name}} · {{event.handoff.reason}}</view>
       <view wx:if="{{event.can.reviewHandoff}}" class="actions">
         <button class="soft small" bindtap="reviewHandoff" data-accept="no">退回申请</button>

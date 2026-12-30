@@ -609,7 +609,7 @@ test('native administrator can transfer to another qualified owner and archive w
   assert.match(screen.render().text, /选择接任负责人/)
   mini.answers.push('移交值班')
   await screen.tap('takeover', {}, { value: '0' })
-  assert.match(screen.render().text, /上次移交原因.*移交值班/)
+  assert.match(screen.render().text, /最近移交.*应急接管.*经办人.*移交值班/)
   await screen.choose('newcomer')
   assert.ok(screen.page.data.event.own)
   mini.answers.push('天气原因')
