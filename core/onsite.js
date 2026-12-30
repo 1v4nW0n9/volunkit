@@ -88,6 +88,14 @@ function onsite(state, ctx, cmd, user, event) {
     return
   }
   const reason = text(cmd.reason, '操作原因', cmd.type === 'backfill' ? 80 : 100)
+  if (cmd.type === 'beginPaper') {
+    const actual = parseTime(cmd.actual)
+    rules.paperKickoff(state, event, ctx.now, actual)
+    event.stage = 'running'
+    event.beganAt = actual
+    event.paperStart = { by: user.id, at: ctx.now, reason }
+    return
+  }
   if (cmd.type === 'backfill') {
     ensure(['checkin', 'running', 'closed'].includes(event.stage), 'STAGE', '请先开启现场签到')
     const p = rules.participant(event, cmd.userId)
@@ -103,7 +111,7 @@ function onsite(state, ctx, cmd, user, event) {
       'WINDOW',
       '实际到场须在签到时段内且不晚于当前时间及结束时间',
     )
-    const why = rules.eligibility(event, rules.memberOf(state, p.userId), actual)
+    const why = rules.eligibility(event, rules.memberOf(state, p.userId))
     ensure(!why, 'INELIGIBLE', why)
     p.checkedAt = actual
     p.amendment = { recordedAt: ctx.now, by: user.id, reason }
@@ -148,7 +156,7 @@ function onsite(state, ctx, cmd, user, event) {
   const prev = rules.participant(event, cmd.out)
   ensure(prev?.status === 'confirmed', 'NOT_FOUND', '请先核对需要替换的岗位')
   ensure(
-    !prev.checkedAt || rules.eligibility(event, rules.memberOf(state, cmd.out), ctx.now),
+    !prev.checkedAt || rules.eligibility(event, rules.memberOf(state, cmd.out)),
     'STAGE',
     '已签到且合格的成员无需替补',
   )
@@ -172,7 +180,7 @@ function onsite(state, ctx, cmd, user, event) {
   notify(state, ctx, next.id, event, '已安排你现场替补，请向负责人确认并签到。')
 }
 function finish(state, event, ctx) {
-  event.shift.finalStaff = rules.staffing(state, event, ctx.now)
+  event.shift.finalStaff = rules.staffing(state, event)
   event.stage = 'closed'
   event.closedAt = ctx.now
   event.shift.checkin = null

@@ -27,6 +27,8 @@ const fields = {
   deliver: ['bookingId', 'stage', 'note', 'confirmedBy', 'correct'],
   release: [],
   start: [],
+  openPaper: ['reason'],
+  beginPaper: ['actual', 'reason'],
   renewCode: [],
   checkin: ['code'],
   settle: ['userId', 'minutes'],

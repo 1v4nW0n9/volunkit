@@ -200,3 +200,62 @@ test('relief after a checked-in member loses eligibility preserves both historie
   )
   assert.equal(batch.shifts.at(-1).slots[0].minutes, 10)
 })
+test('a full outage can be reconciled after the planned end without opening live attendance or counting a later arrival at kickoff', async () => {
+  const { team, prepare, helpers, stored } = require('./pilot')
+  const { who } = require('./cloud-simulator')
+  for (const started of [false, true]) {
+    const c = await team()
+    const eventId = await prepare(c)
+    const start = c.now() + 3600000
+    const cmd = (type, fields = {}, actor = 'leader') => c.send(actor, type, { eventId, ...fields })
+    const reason = '核实当日纸质原件'
+    const first = await cmd('openPaper', { reason })
+    assert.equal(first.code, 'STAGE')
+    c.tick(0.5)
+    if (started) assert.equal((await cmd('start')).ok, true)
+    const actual = localTime(start)
+    assert.equal((await cmd('beginPaper', { reason, actual })).code, 'STAGE')
+    c.tick(24)
+    if (!started) {
+      assert.equal((await cmd('start')).code, 'LATE')
+      assert.equal((await cmd('openPaper', { reason }, 'publisher')).code, 'FORBIDDEN')
+      assert.equal((await cmd('openPaper', { reason })).ok, true)
+    }
+    assert.equal((await cmd('renewCode')).code, 'LATE')
+    assert.equal((await cmd('checkin', { code: '123456' }, 'helper1')).code, 'LATE')
+    assert.equal((await cmd('beginPaper', { reason, actual })).code, 'SHORTAGE')
+    for (const [index, name] of helpers.entries()) {
+      const arrival = localTime(start + (index - 1) * 60000)
+      assert.equal((await cmd('backfill', { reason, actual: arrival, userId: who(name) })).ok, true)
+    }
+    assert.equal((await cmd('begin')).code, 'LATE')
+    assert.equal((await cmd('beginPaper', { reason, actual })).code, 'SHORTAGE')
+    assert.equal(
+      (await cmd('beginPaper', { reason, actual: localTime(start + 7200000) })).code,
+      'WINDOW',
+    )
+    const time = localTime(start + 60000)
+    const recorded = await cmd('beginPaper', { reason, actual: time })
+    assert.equal(recorded.ok, true)
+    assert.equal(recorded.view.events[0].began, time)
+    assert.equal(recorded.view.events[0].paperStart.reason, reason)
+    const guest = (await c.ok('family1', 'view')).view.events[0]
+    assert.equal(guest.paperStart, undefined)
+    assert.equal(guest.paperRoster, undefined)
+    assert.equal((await cmd('beginPaper', { reason, actual: time })).code, 'STAGE')
+    assert.equal(
+      (
+        await cmd('deliver', {
+          bookingId: recorded.view.events[0].reservations[0].id,
+          stage: 'done',
+          confirmedBy: '随行人',
+        })
+      ).ok,
+      true,
+    )
+    assert.equal((await cmd('settle', { userId: who(helpers[0]), minutes: 105 })).ok, true)
+    assert.equal((await cmd('close')).ok, true)
+    assert.equal(stored(c).events[0].shift.checkin, null)
+    assert.equal((await cmd('openPaper', { reason })).code, 'STAGE')
+  }
+})

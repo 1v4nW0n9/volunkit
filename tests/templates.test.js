@@ -46,6 +46,7 @@ test('internal training credits a qualification after attendance but no hours', 
   f.act('owner', 'decide', { userId: 'newcomer', accept: true }, id)
   f.act('owner', 'start', {}, id)
   f.act('newcomer', 'checkin', { code: '628316' }, id)
+  f.throws(() => f.act('owner', 'grant', { userId: 'newcomer' }, id), 'STAGE')
   f.kickoff(id)
   f.throws(() => f.act('owner', 'settle', { userId: 'newcomer', minutes: 30 }, id), 'POLICY')
   f.act('owner', 'grant', { userId: 'newcomer' }, id)

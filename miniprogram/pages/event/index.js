@@ -106,10 +106,31 @@ Page({
   },
   async backfill(e) {
     const userId = e.currentTarget.dataset.id
-    const actual = await input('实际签到时间（北京时间）', 'YYYY-MM-DD HH:mm', local(Date.now()))
+    const event = this.data.event
+    const actual = await input(
+      '实际签到时间（北京时间）',
+      'YYYY-MM-DD HH:mm',
+      event.can.beginPaper || event.onPaper || event.stage === 'closed' ? '' : local(Date.now()),
+    )
     if (actual === null) return
     const reason = await input('根据纸质记录补录', '补录原因与依据，限 80 字')
     if (reason !== null) return this.send('backfill', { userId, actual, reason })
+  },
+  async paper(event) {
+    const type = event.currentTarget.dataset.action
+    const fields = {}
+    if (type === 'beginPaper') {
+      const actual = await input('实际开场时间（北京时间）', 'YYYY-MM-DD HH:mm')
+      if (actual === null) return
+      fields.actual = actual
+    }
+    const reason = await input('核对纸质记录', '填写补录原因与依据，勿填个人信息')
+    if (reason === null) return
+    const note =
+      type === 'openPaper'
+        ? '锁定原名单，按现场记录逐人补录。无需发码，未获确认的申请会关闭。'
+        : '须核实当时到岗人数和资格。补录后可登记结果和核时，不能重新签到。'
+    if (await ask('确认补录', note)) return this.send(type, { ...fields, reason }, '已记录')
   },
   async delay() {
     const until = await input(

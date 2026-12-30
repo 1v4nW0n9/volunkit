@@ -56,13 +56,13 @@ function reconcile(state, ctx, event) {
   for (const p of shift.participants) {
     if (!['pending', 'confirmed'].includes(p.status)) continue
     const person = rules.memberOf(state, p.userId)
-    if (!rules.eligibility(event, person, ctx.now)) continue
+    if (!rules.eligibility(event, person)) continue
     p.status = 'disqualified'
     p.endedAt = ctx.now
     notify(state, ctx, p.userId, event, '在册状态或资质发生变化，岗位报名已失效。')
     notify(state, ctx, event.ownerId, event, person.name + ' 的岗位报名已失效，请检查人员配备。')
   }
-  const need = rules.staffing(state, event, ctx.now).missing
+  const need = rules.staffing(state, event).missing
   if (!event.rules.audience) return
   if (need > 0) {
     if (shift.confirmations.length || (shift.invite && !shift.paused)) {
@@ -205,7 +205,7 @@ function updateEvent(state, ctx, cmd, user, event) {
       '已开场请使用中止活动',
     )
     event.feedback = text(cmd.reason, '取消原因', 160)
-    event.shift.finalStaff = rules.staffing(state, event, ctx.now)
+    event.shift.finalStaff = rules.staffing(state, event)
     event.shift.checkin = null
     event.closedAt = ctx.now
     delete event.handoff
@@ -245,8 +245,8 @@ function recruit(state, ctx, cmd, user, event) {
     ensure(p && p.status === 'pending', 'STAGE', '该申请不可审核')
     bool(cmd.accept, '审核结果')
     if (cmd.accept) {
-      ensure(!rules.staffing(state, event, ctx.now).full, 'FULL', '岗位人数已满')
-      const why = rules.eligibility(event, rules.memberOf(state, p.userId), ctx.now)
+      ensure(!rules.staffing(state, event).full, 'FULL', '岗位人数已满')
+      const why = rules.eligibility(event, rules.memberOf(state, p.userId))
       ensure(!why, 'INELIGIBLE', why)
     }
     p.status = cmd.accept ? 'confirmed' : 'rejected'
@@ -352,16 +352,28 @@ function reserve(state, ctx, cmd, user, event) {
 
 function attendance(state, ctx, cmd, user, event) {
   const shift = event.shift
-  if (cmd.type === 'start' || cmd.type === 'renewCode') {
+  const offline = cmd.type === 'openPaper'
+  if (cmd.type === 'start' || cmd.type === 'renewCode' || offline) {
     requireOwner(event, user)
-    if (cmd.type === 'start') {
-      rules.mayStart(state, event, ctx)
+    if (cmd.type === 'start' || offline) {
+      if (offline) {
+        ensure(
+          event.stage === 'published' && rules.paperWindow(event, ctx.now),
+          'STAGE',
+          '仅可为已过计划结束时间的已发布活动核对纸质记录',
+        )
+        event.paperRoster = { at: ctx.now, by: user.id, reason: text(cmd.reason, '补录依据', 100) }
+      } else rules.mayStart(state, event, ctx)
       event.stage = 'checkin'
       shift.invite = null
       shift.openedAt = ctx.now
       for (const row of shift.participants.filter((p) => p.status === 'pending')) {
         row.status = 'rejected'
-        notify(state, ctx, row.userId, event, '本场已开始，未确认的岗位申请已关闭。')
+        notify(state, ctx, row.userId, event, '本场名单已锁定，未确认的岗位申请已关闭。')
+      }
+      if (offline) {
+        shift.checkin = { code: '', expiresAt: ctx.now, attempts: {} }
+        return
       }
     } else ensure(['checkin', 'running'].includes(event.stage), 'STAGE', '本场未在签到')
     const end = rules.endTime(event)
@@ -376,7 +388,7 @@ function attendance(state, ctx, cmd, user, event) {
     '仅本场已确认的成员可签到',
   )
   ensure(p.checkedAt === null, 'DUPLICATE', '你已经签到')
-  const why = rules.eligibility(event, user, ctx.now)
+  const why = rules.eligibility(event, user)
   ensure(!why, 'INELIGIBLE', why)
   const check = shift.checkin
   ensure(ctx.now < rules.endTime(event), 'LATE', '已超过本场计划结束时间')
@@ -458,6 +470,8 @@ function settle(state, ctx, cmd, user, event) {
 }
 
 const handlers = {
+  openPaper: attendance,
+  beginPaper: onsite,
   takeover: ownership,
   offerHandoff: ownership,
   reviewHandoff: ownership,
@@ -532,6 +546,8 @@ function dispatch(state, ctx, cmd) {
       'deliver',
       'confirm',
       'start',
+      'openPaper',
+      'beginPaper',
       'renewCode',
       'settle',
       'grant',

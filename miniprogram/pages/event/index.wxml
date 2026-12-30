@@ -14,6 +14,8 @@
     <view class="muted">{{event.location}}</view>
     <view class="copy space" wx:if="{{event.note}}">{{event.note}}</view>
     <view class="warning" wx:if="{{event.feedback}}">{{event.feedback}}</view>
+    <view wx:if="{{event.paperRoster}}" class="sub gap">纸质接续 · {{event.paperRoster.at}} · {{event.paperRoster.reason}}</view>
+    <view wx:if="{{event.paperStart}}" class="sub gap">实际开场 {{event.began}} · 补录于 {{event.paperStart.at}} · {{event.paperStart.reason}}</view>
     <view wx:if="{{event.delayedTo}}" class="warning">延至 {{event.delayedTo}} 开场，结束时间不变</view>
     <view class="panel space" wx:if="{{event.can.takeover || event.can.offerHandoff || event.lastTakeover}}">
       <view class="title">负责人移交</view>
@@ -95,18 +97,19 @@
     <view class="panel" wx:if="{{event.own && (event.stage==='published' || event.stage==='checkin' || event.stage==='running')}}">
       <view class="title">现场签到</view>
       <view wx:if="{{event.checkin}}">
-        <view class="count code">{{event.checkin.code}}</view>
-        <view class="sub">{{event.checkin.expired?'签到码已过期':'仅在现场展示，有效至 '+event.checkin.expires}}</view>
+        <view wx:if="{{event.can.renewCode}}" class="count code">{{event.checkin.code}}</view>
+        <view wx:if="{{event.can.renewCode}}" class="sub">{{event.checkin.expired?'签到码已过期':'仅在现场展示，有效至 '+event.checkin.expires}}</view>
         <view class="actions">
           <button wx:if="{{event.can.renewCode}}" class="soft" bindtap="action" data-action="renewCode">刷新签到码</button>
           <button wx:if="{{event.can.close}}" class="btn" bindtap="action" data-action="close">结束活动</button>
           <button wx:if="{{event.can.delay}}" class="soft" bindtap="delay">延迟开场</button>
+          <button wx:if="{{event.can.beginPaper}}" class="btn" bindtap="paper" data-action="beginPaper">补录实际开场</button>
           <button wx:if="{{event.can.begin}}" class="btn" bindtap="action" data-action="begin">正式开场</button>
         </view>
         <button wx:if="{{event.can.close}}" class="negative" bindtap="abort">中止活动</button>
-        <view wx:if="{{event.stage==='checkin' && event.beginReason}}" class="sub gap">{{event.beginReason}}
-        </view>
+        <view wx:if="{{event.kickoffNote}}" class="sub gap">{{event.kickoffNote}}</view>
       </view>
+      <button wx:elif="{{event.can.openPaper}}" class="soft space" bindtap="paper" data-action="openPaper">事后核对纸质签到表</button>
       <button wx:elif="{{event.can.start}}" class="btn space" bindtap="action" data-action="start">开启现场签到</button>
       <view wx:else class="sub gap">{{event.startReason}}</view>
     </view>

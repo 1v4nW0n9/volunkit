@@ -31,7 +31,7 @@ function badge(e, terms) {
       pending: '待审批',
       returned: '待修改',
       checkin: '签到中',
-      running: '进行中',
+      running: e.onPaper ? '事后核对' : '进行中',
       closed: e.interrupted ? '已中止' : '已结束',
       cancelled: '已取消',
     }[e.stage]
@@ -212,13 +212,25 @@ function eventInfo(e, site) {
         ? '可约儿童 ' + audience.remaining + ' 人'
         : '剩余 ' + audience.remaining + ' 人'
       : '',
+    kickoffNote: e.can.beginPaper
+      ? '已过计划结束时间。请先补齐纸质签到，再按记录核对实际开场。未举办请取消。'
+      : e.stage === 'checkin'
+        ? e.beginReason ||
+          (e.grantName
+            ? '正式开场后，才可在名单中确认培训结果。'
+            : e.hourPolicy === 'approved_minutes'
+              ? '正式开场后为已签到人员核定时长。'
+              : '请核对人员后正式开场。')
+        : '',
     hourText:
       e.hourPolicy === 'approved_minutes'
-        ? '签到后核定实际服务时长'
+        ? '正式开场后为已签到人员核定时长'
         : e.grantName
           ? '培训后可授予「' + e.grantName + '」'
           : '仅记录出勤',
     task:
+      e.can.beginPaper ||
+      e.can.openPaper ||
       e.can.begin ||
       e.can.reviewHandoff ||
       e.can.confirm ||

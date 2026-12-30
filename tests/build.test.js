@@ -715,3 +715,32 @@ test('compiled WeChat home lets an administrator file and inspect a cancelled ac
   assert.equal(home.page.data.view.historyCount, 1)
   assert.match(home.render().text, /只读归档/)
 })
+test('compiled WeChat owner can reconcile a paper-only event using the same clock and records as the cloud handler', async () => {
+  const { team, prepare, helpers } = require('./pilot')
+  const { who } = require('./cloud-simulator')
+  const { localTime } = require('../core/validate')
+  const c = await team()
+  const id = await prepare(c)
+  const start = localTime(c.now() + 3600000)
+  c.tick(26)
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init() {},
+    callFunction: async ({ data }) => ({ result: await c.send('leader', data.type, copy(data)) }),
+  })
+  const p = await mini.open('event', { id })
+  assert.match(p.render().text, /事后核对纸质签到表/)
+  mini.answers.push('现场记录')
+  await p.tap('paper', { action: 'openPaper' })
+  for (const user of helpers) {
+    mini.answers.push(start, '签到表')
+    await p.tap('backfill', { id: who(user) })
+  }
+  assert.match(p.render().text, /补录实际开场/)
+  mini.answers.push(start, '活动现场记录')
+  await p.tap('paper', { action: 'beginPaper' })
+  assert.match(p.render().text, /事后核对/)
+  assert.doesNotMatch(p.render().text, /刷新签到码/)
+  assert.equal(p.page.data.event.began, start)
+  await p.tap('action', { action: 'close' })
+  assert.equal(p.page.data.event.stage, 'closed')
+})

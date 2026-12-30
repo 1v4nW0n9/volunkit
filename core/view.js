@@ -4,7 +4,7 @@ const r = require('./rules')
 const service = require('./service')
 const { grantFor } = require('./work/wechat')
 
-function roster(state, event, now) {
+function roster(state, event) {
   return event.shift.participants
     .filter(
       (p) =>
@@ -21,7 +21,7 @@ function roster(state, event, now) {
       substitute: !!p.replaces,
       unfit:
         ['checkin', 'running'].includes(event.stage) && p.status === 'confirmed'
-          ? r.eligibility(event, r.memberOf(state, p.userId), now)
+          ? r.eligibility(event, r.memberOf(state, p.userId))
           : '',
       outcome: p.outcome ? { minutes: p.outcome.minutes || 0, grant: p.outcome.grant || '' } : null,
     }))
@@ -39,6 +39,7 @@ function projectEvent(state, ctx, event, user, token) {
   const mayBook = r.reasonFor(() => r.checkBooking(state, event, user, token, now))
   const startReason = r.reasonFor(() => r.mayStart(state, event, ctx))
   const onSite = ['checkin', 'running'].includes(stage)
+  const paper = r.paperWindow(event, now)
   const transferable = r.transferable(event)
   const beginReason = r.reasonFor(() => r.mayBegin(state, event, ctx))
   const can = {
@@ -64,6 +65,8 @@ function projectEvent(state, ctx, event, user, token) {
     release: !!reservation && stage === 'published',
     share: ['scheduled', 'open', 'full'].includes(status.opening) && r.canShare(event, user),
     start: own && !startReason,
+    openPaper: own && paper && stage === 'published',
+    beginPaper: own && paper && stage === 'checkin',
     renewCode: own && onSite && now < r.endTime(event),
     close: own && stage === 'running',
     cancel: own && ['published', 'pending', 'returned', 'checkin'].includes(stage),
@@ -73,7 +76,7 @@ function projectEvent(state, ctx, event, user, token) {
       !!mine &&
       mine.status === 'confirmed' &&
       mine.checkedAt === null &&
-      !r.eligibility(event, user, now),
+      !r.eligibility(event, user),
   }
   const staffVisible = user.status === 'active' || user.admin || !!mine
   const showRoster = own || user.admin
@@ -89,6 +92,7 @@ function projectEvent(state, ctx, event, user, token) {
     interrupted: !!event.interrupted,
     delayedTo: event.delay ? localTime(event.delay.until) : '',
     began: event.beganAt ? localTime(event.beganAt) : '',
+    onPaper: !!event.paperStart,
     own,
     invited,
     can,
@@ -135,7 +139,11 @@ function projectEvent(state, ctx, event, user, token) {
   }
   if (can.share) dto.shareToken = shift.invite
   if (showRoster) {
-    dto.roster = roster(state, event, now)
+    if (event.paperStart)
+      dto.paperStart = { at: localTime(event.paperStart.at), reason: event.paperStart.reason }
+    if (event.paperRoster)
+      dto.paperRoster = { at: localTime(event.paperRoster.at), reason: event.paperRoster.reason }
+    dto.roster = roster(state, event)
     dto.ownerVersion = event.lastTakeover?.revision || 0
     if (can.substitute)
       dto.substitutes = state.members

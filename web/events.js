@@ -114,13 +114,16 @@ function operations(e) {
       ${
         e.checkin
           ? html`<div class="flex wrap">${e.can.renewCode && button('renewCode', '刷新签到码', 'soft mini', 'reset')}${e.can.begin && button('begin', '正式开场', 'primary mini')}${e.can.delay && button('delay', '延迟开场', 'soft mini')}${e.can.close && button('close', '结束活动', 'primary mini')}${e.can.close && button('abort', '中止活动', 'warn mini')}</div>`
-          : e.can.start
-            ? button('start', '开启现场签到', 'primary mini', 'check')
-            : html`<span class="small">${e.startReason}</span>`
+          : e.can.openPaper
+            ? button('openPaper', '事后核对纸质签到表', 'soft mini')
+            : e.can.start
+              ? button('start', '开启现场签到', 'primary mini', 'check')
+              : html`<span class="small">${e.startReason}</span>`
       }
     </div>
-    ${e.stage === 'checkin' && e.beginReason && html`<p class="small more">${e.beginReason}</p>`}
-    ${e.checkin && html`<div class="note more"><b class="code">${e.checkin.code}</b><small>${!e.can.renewCode ? '已到计划结束时间，请结束活动。' : e.checkin.expired ? '签到码已过期，请刷新。' : '请仅在现场展示 · 有效至 ' + e.checkin.expires}</small></div>`}
+    ${e.kickoffNote && html`<p class="small more">${e.kickoffNote}</p>`}
+    ${e.can.beginPaper && button('beginPaper', '补录实际开场', 'primary mini')}
+    ${e.checkin && e.can.renewCode && html`<div class="note more"><b class="code">${e.checkin.code}</b><small>${e.checkin.expired ? '签到码已过期，请刷新。' : '请仅在现场展示 · 有效至 ' + e.checkin.expires}</small></div>`}
   </section>`
 }
 
@@ -191,6 +194,8 @@ function detail(e) {
         ${e.staffVisible && html`<div class="chips flex wrap"><span class="chip">${icon('users', 15)}${e.requirement}</span><span class="chip">${icon('clock', 15)}${e.hourText}</span></div>`}
       </section>
       ${roster(e)}
+      ${e.paperRoster && html`<p class="small">纸质接续 · ${e.paperRoster.at} · ${e.paperRoster.reason}</p>`}
+      ${e.paperStart && html`<p class="small">实际开场 ${e.began} · 补录于 ${e.paperStart.at} · ${e.paperStart.reason}</p>`}
       ${e.lastTakeover && html`<p class="small">上次移交原因 · ${e.lastTakeover.reason}</p>`}
       ${e.delayedTo && html`<p class="warning">延至 ${e.delayedTo} 开场，结束时间不变</p>`}
       ${e.handoff && html`<div class="note">交接待审 · ${e.handoff.name} · ${e.handoff.reason}${e.can.reviewHandoff && html`<div class="flex wrap">${button('rejectHandoff', '退回交接', 'light mini')}${button('approveHandoff', '批准交接', 'primary mini')}</div>`}</div>`}

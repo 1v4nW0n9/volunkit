@@ -170,10 +170,20 @@ function enter(type, e, id, run) {
         '确认替补',
         (v) => run(type, { out: id, userId: v.userId, reason: v.reason }),
       )
+    case 'openPaper':
+    case 'beginPaper':
+      return form(
+        type === 'openPaper' ? '事后核对纸质签到表' : '补录实际开场',
+        html`${note(type === 'openPaper' ? '锁定原名单，关闭待审岗位申请，仅按纸质记录补录。' : '系统按当时已到岗的合格人员核对最低要求。补录后可登记结果和核时。')}
+        ${type === 'beginPaper' && field('actual', '实际开场（北京时间 YYYY-MM-DD HH:mm）')}
+        ${field('reason', '补录原因与依据')}`,
+        '确认补录',
+        (v) => run(type, v),
+      )
     case 'backfill':
       return form(
         '补录 ' + person.name + ' 的签到',
-        html`${field('actual', '实际到场（北京时间）', localTime(Date.now()))}${field('reason', '补录原因与依据', '', 'text', html`maxlength="80"`)}${note('请对照纸质签到表。演示可用当前时间。')}`,
+        html`${field('actual', '实际到场（北京时间 YYYY-MM-DD HH:mm）', e.can.beginPaper || e.onPaper || e.stage === 'closed' ? '' : localTime(Date.now()))}${field('reason', '补录原因与依据', '', 'text', html`maxlength="80"`)}${note('请对照纸质签到表。演示可用当前时间。')}`,
         '确认补录',
         (v) => run(type, { userId: id, actual: v.actual, reason: v.reason }),
       )
