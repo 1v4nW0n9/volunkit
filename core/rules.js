@@ -55,17 +55,29 @@ function eligibility(event, person, now) {
 }
 
 function staffing(state, event, now) {
+  if (event.shift.finalStaff) return { ...event.shift.finalStaff }
   const { minimum, maximum } = event.rules.staff
   let confirmed = 0,
-    pending = 0
+    pending = 0,
+    checked = 0,
+    arrived = 0,
+    registered = 0
+  const live = ['published', 'checkin', 'running'].includes(event.stage)
   for (const p of event.shift.participants) {
     if (p.status === 'pending') pending++
+    if (p.checkedAt) arrived++
+    if (!p.replaces && ['confirmed', 'replaced'].includes(p.status)) registered++
     if (p.status !== 'confirmed') continue
-    // Qualification changes must not rewrite a closed roster.
-    if (event.stage !== 'published' || !eligibility(event, memberOf(state, p.userId), now)) confirmed++
+    if (live && eligibility(event, memberOf(state, p.userId), now)) continue
+    confirmed++
+    if (p.checkedAt) checked++
   }
   return {
     confirmed,
+    checked,
+    arrived,
+    registered,
+    attendanceGap: Math.max(0, minimum - checked),
     pending,
     minimum,
     maximum,
@@ -179,7 +191,27 @@ function successor(event, admin, person) {
     person.id !== event.ownerId &&
     hasRole(person, 'owner') &&
     !participant(event, person.id) &&
+    !event.shift.participants.some((p) => p.userId === person.id && p.checkedAt) &&
     !booking(event, person.id)
+  )
+}
+function mayBegin(state, event, ctx) {
+  ensure(event.stage === 'checkin', 'STAGE', '请先开启现场签到，勿重复开场')
+  const staff = staffing(state, event, ctx.now)
+  ensure(!staff.attendanceGap, 'SHORTAGE', '还有 ' + staff.attendanceGap + ' 名合格人员需到场签到')
+  ensure(ctx.now < endTime(event), 'LATE', '已超过本场计划结束时间')
+  ensure(
+    (ctx.demo || ctx.now >= event.startsAt) && (!event.delay || ctx.now >= event.delay.until),
+    'EARLY',
+    '尚未到约定的开场时间',
+  )
+}
+function canSubstitute(event, person, now) {
+  return (
+    !eligibility(event, person, now) &&
+    !event.shift.participants.some(
+      (p) => p.userId === person.id && ['pending', 'confirmed', 'replaced'].includes(p.status),
+    )
   )
 }
 function canConfirm(event, user, step) {
@@ -236,6 +268,8 @@ module.exports = {
   canConfirm,
   canShare,
   mayStart,
+  mayBegin,
+  canSubstitute,
   endTime,
   reasonFor,
 }

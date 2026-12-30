@@ -176,6 +176,7 @@ function run(type, fields = {}, message = '已完成') {
   try {
     const cmd = { type, ...fields }
     if (!['apply', 'member', 'read', 'create', 'report'].includes(type)) cmd.eventId = selected
+    if (cmd.eventId && current?.own && type !== 'projectExport') cmd.ownerVersion = current.ownerVersion
     const reply = session.call(cmd)
     if (!reply.ok) return error(reply.message)
     if (type === 'projectExport') {
@@ -195,7 +196,7 @@ function run(type, fields = {}, message = '已完成') {
       mobileDetail = true
     }
     if (['release', 'withdraw'].includes(type)) filter = 'all'
-    if (['close', 'cancel'].includes(type)) filter = 'archive'
+    if (['close', 'cancel', 'abort'].includes(type)) filter = 'archive'
     dialog.close()
     render(type === 'create')
     toast(message)
@@ -250,7 +251,7 @@ function help() {
         html`<li><b>开放预约</b><p>${approvals.length ? '依次切换身份，完成' + approvals.join('、') + '。' : '岗位人数达标后自动开放。'}由${last}打开邀请卡，模拟访客进入并预约。</p></li>
       <li><b>演示补招</b><p>切回林溪取消报名，查看${terms.owner}的消息及原预约。再次补齐人员${approvals.length ? '并按原流程确认' : ''}。</p></li>`
       }
-      <li><b>现场签到</b><p>${terms.owner}开启签到，${terms.member}输入页面上显示的 6 位签到码。</p></li>
+      <li><b>现场签到</b><p>${terms.owner}开启签到，${terms.member}输入页面上显示的 6 位签到码。负责人可按演练签到表补录江雨和向南，合格人数达标后点「正式开场」。</p></li>
       ${settlement.hours === 'approved_minutes' && html`<li><b>核定时长</b><p>${terms.owner}在名单中为林溪核定 ${amount} 分钟。切回林溪，在「${navigation.profile}」查看服务记录。</p></li>`}
       ${settlement.grant && html`<li><b>确认培训结果</b><p>${terms.owner}在名单中授予「${team.qualifications[settlement.grant]}」资质。此场不记工时。</p></li>`}
       <li><b>结束活动</b><p>${terms.owner}结束活动后，不再接受现场签到。</p></li>
@@ -392,6 +393,19 @@ function perform(action, id) {
         '所有报名和自行取消入口将关闭，未通过审核的申请将关闭。',
         '开启签到',
         () => send('start', {}, '已开启签到'),
+      )
+    case 'begin':
+      return confirm('正式开场', '请确认合格成员已到场，现场具备安全服务条件。', '确认开场', () =>
+        send('begin'),
+      )
+    case 'approveHandoff':
+    case 'rejectHandoff':
+      return confirm(
+        '审核交接',
+        e.handoff.name + ' · ' + e.handoff.reason + '。批准后重置邀请或签到码，保留预约和出勤。',
+        action === 'approveHandoff' ? '批准' : '退回',
+        () =>
+          send('reviewHandoff', { proposal: e.handoff.version, accept: action === 'approveHandoff' }),
       )
     case 'renewCode':
       return send('renewCode', {}, '已重置演示签到码的有效期')

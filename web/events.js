@@ -82,6 +82,7 @@ function staffing(e) {
       <div style="width:${e.progress}%"></div>
     </div>
     <div class="small">最低 ${s.minimum} 人 · ${s.maximum === null ? '报名无上限' : '最多 ' + s.maximum + ' 人'}</div>
+    ${e.onsiteLabel && html`<p class="small">${e.onsiteLabel}</p>`}
     ${(e.can.share || e.can.confirm) && e.can.enroll && button('enroll', e.enrollLabel, 'link', 'plus')}
     ${(e.can.share || e.can.confirm) && e.can.withdraw && button('withdraw', '取消岗位报名', 'link')}
     ${e.signup === 'assigned' && e.can.assign && html`<div class="more">${e.candidates.length ? button('assign', '指派成员', 'soft mini', 'plus') : '暂无可指派成员'}</div>`}
@@ -106,18 +107,19 @@ function audience(e) {
 }
 
 function operations(e) {
-  if (!e.own || !['published', 'running'].includes(e.stage)) return ''
+  if (!e.own || !['published', 'checkin', 'running'].includes(e.stage)) return ''
   return html`<section class="block ops">
     <div class="flex between wrap">
       <h3>现场签到</h3>
       ${
         e.checkin
-          ? html`<div class="flex wrap">${e.can.renewCode && button('renewCode', '刷新签到码', 'soft mini', 'reset')}${button('close', '结束活动', 'primary mini')}</div>`
+          ? html`<div class="flex wrap">${e.can.renewCode && button('renewCode', '刷新签到码', 'soft mini', 'reset')}${e.can.begin && button('begin', '正式开场', 'primary mini')}${e.can.delay && button('delay', '延迟开场', 'soft mini')}${e.can.close && button('close', '结束活动', 'primary mini')}${e.can.close && button('abort', '中止活动', 'warn mini')}</div>`
           : e.can.start
             ? button('start', '开启现场签到', 'primary mini', 'check')
             : html`<span class="small">${e.startReason}</span>`
       }
     </div>
+    ${e.stage === 'checkin' && e.beginReason && html`<p class="small more">${e.beginReason}</p>`}
     ${e.checkin && html`<div class="note more"><b class="code">${e.checkin.code}</b><small>${!e.can.renewCode ? '已到计划结束时间，请结束活动。' : e.checkin.expired ? '签到码已过期，请刷新。' : '请仅在现场展示 · 有效至 ' + e.checkin.expires}</small></div>`}
   </section>`
 }
@@ -129,6 +131,8 @@ function roster(e) {
       (row) => html`<div class="list-row flex wrap">
       <div class="avatar">${row.name.slice(0, 1)}</div><strong class="grow">${row.name}</strong><small>${row.detail}</small>
       ${row.decide && html`${button('reject', '拒绝', 'light mini', '', row.userId)}${button('accept', '通过', 'primary mini', '', row.userId)}`}
+      ${row.backfill && button('backfill', '纸质补录', 'soft mini', 'edit', row.userId)}
+      ${row.replace && e.substitutes.length > 0 && button('substitute', '安排替补', 'light mini', '', row.userId)}
       ${row.settle && button('settle', '核定时长', 'primary mini', '', row.userId)}
       ${row.grant && button('grant', '授予资质', 'primary mini', '', row.userId)}
     </div>`,
@@ -188,7 +192,10 @@ function detail(e) {
       </section>
       ${roster(e)}
       ${e.lastTakeover && html`<p class="small">上次移交原因 · ${e.lastTakeover.reason}</p>`}
-      ${e.can.takeover && (e.successors.length ? html`<div class="block">${button('takeover', '移交负责人', 'soft mini', 'users')}</div>` : html`<p class="small">需要移交时，请先为另一位未报名或预约本场的在册成员授予负责人权限。</p>`)}
+      ${e.delayedTo && html`<p class="warning">延至 ${e.delayedTo} 开场，结束时间不变</p>`}
+      ${e.handoff && html`<div class="note">交接待审 · ${e.handoff.name} · ${e.handoff.reason}${e.can.reviewHandoff && html`<div class="flex wrap">${button('rejectHandoff', '退回交接', 'light mini')}${button('approveHandoff', '批准交接', 'primary mini')}</div>`}</div>`}
+      ${e.can.offerHandoff && e.successors.length > 0 && button('offerHandoff', '申请交接', 'soft mini', 'users')}
+      ${e.can.takeover && (e.successors.length ? html`<div class="block">${button('takeover', '应急接管', 'soft mini', 'users')}</div>` : html`<p class="small">需要移交时，请先为另一位未报名或预约本场的在册成员授予负责人权限。</p>`)}
       ${e.can.cancel && html`<div class="block">${button('cancel', '取消整场活动', 'warn mini')}</div>`}
     </div>
   </article>`

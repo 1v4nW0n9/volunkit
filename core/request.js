@@ -10,6 +10,13 @@ const fields = {
   review: ['accept', 'reason'],
   cancel: ['reason'],
   takeover: ['userId', 'previous', 'ownerVersion', 'reason'],
+  offerHandoff: ['userId', 'reason'],
+  reviewHandoff: ['proposal', 'accept'],
+  substitute: ['userId', 'out', 'reason'],
+  delay: ['until', 'reason'],
+  abort: ['reason'],
+  backfill: ['userId', 'actual', 'reason'],
+  begin: [],
   enroll: [],
   decide: ['userId', 'accept'],
   assign: ['userId'],
@@ -60,7 +67,17 @@ function request(state, ctx, input) {
     '不支持此操作',
   )
   const scoped = !['apply', 'member', 'read', 'create', 'maintain'].includes(type)
-  keys(input, ['type', 'requestId', ...(scoped ? ['eventId'] : []), 'token', ...fields[type]], '操作')
+  keys(
+    input,
+    ['type', 'requestId', ...(scoped ? ['eventId', 'ownerVersion'] : []), 'token', ...fields[type]],
+    '操作',
+  )
+  if (input.ownerVersion !== undefined)
+    ensure(
+      Number.isSafeInteger(input.ownerVersion) && input.ownerVersion >= 0,
+      'INVALID',
+      '负责人版本无效',
+    )
   if (scoped) ensure(typeof input.eventId === 'string', 'INVALID', '请选择活动')
   for (const key of ['userId', 'eventId'])
     if (key in input) {

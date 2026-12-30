@@ -120,6 +120,13 @@ test('volunteer, owner, publisher, family, shortage, reconfirm, check-in and imm
   await page.locator('input[name=code]').fill(code)
   await submit(page)
   await role(page, 'owner')
+  for (const id of ['a', 'b']) {
+    await click(page, 'backfill', id)
+    await page.locator('dialog input[name=reason]').fill('现场签到表')
+    await submit(page)
+  }
+  await click(page, 'begin')
+  await click(page, 'confirm-action')
   await click(page, 'settle', 'member')
   await page.locator('input[name=minutes]').fill('90')
   await submit(page)

@@ -1,3 +1,5 @@
+const { nextId, notify, interested, requireOwner, requireAdmin } = require('./event-helpers')
+const { ownership, onsite, finish } = require('./onsite')
 const { replay, record } = require('./history')
 const {
   ensure,
@@ -46,33 +48,6 @@ function checkContext(state, ctx) {
   )
 }
 
-function nextId(state, prefix) {
-  state.serial++
-  return prefix + state.serial.toString(36)
-}
-
-function notify(state, ctx, to, event, message) {
-  if (!to) return
-  state.messages.unshift({
-    id: nextId(state, 'm'),
-    to,
-    at: ctx.now,
-    eventId: event ? event.id : null,
-    title: event ? event.title : ctx.config.team.brand.team,
-    body: message,
-    read: false,
-  })
-}
-
-function interested(event) {
-  const { participants, bookings } = event.shift
-  return new Set([
-    event.ownerId,
-    ...participants.filter((p) => ['pending', 'confirmed'].includes(p.status)).map((p) => p.userId),
-    ...bookings.filter((b) => b.status === 'confirmed').map((b) => b.userId),
-  ])
-}
-
 // Re-evaluate current qualifications on every change. The policy snapshot and the
 // old participation are retained even if a member is no longer eligible.
 function reconcile(state, ctx, event) {
@@ -107,18 +82,6 @@ function reconcile(state, ctx, event) {
     shift.paused = false
     if (!shift.invite) shift.invite = ctx.token()
   }
-}
-
-function requireAdmin(person) {
-  ensure(person.admin, 'FORBIDDEN', '需要管理权限')
-}
-
-function requireOwner(event, person) {
-  ensure(
-    event.ownerId === person.id && rules.hasRole(person, 'owner'),
-    'FORBIDDEN',
-    '仅本场负责人可以操作',
-  )
 }
 
 function manageMember(state, ctx, cmd, user) {
@@ -206,53 +169,6 @@ function create(state, ctx, cmd, user) {
   return { eventId: event.id }
 }
 
-function takeover(state, ctx, cmd, user, event) {
-  requireAdmin(user)
-  ensure(
-    ['pending', 'returned', 'published', 'running'].includes(event.stage),
-    'STAGE',
-    '已结束或取消的活动不能移交',
-  )
-  ensure(
-    cmd.previous === event.ownerId && cmd.ownerVersion === (event.lastTakeover?.revision || 0),
-    'STALE',
-    '负责人已变化，请刷新后核对',
-  )
-  const target = rules.memberOf(state, cmd.userId)
-  ensure(
-    rules.successor(event, user, target),
-    'OWNER',
-    '请指定其他有负责人权限且未报名或预约本场的在册成员',
-  )
-  const reason = text(cmd.reason, '移交原因', 120)
-  const from = event.ownerId
-  event.creatorId ??= from
-  event.ownerId = target.id
-  event.lastTakeover = {
-    from,
-    to: target.id,
-    by: user.id,
-    at: ctx.now,
-    revision: state.revision + 1,
-    reason,
-  }
-  const shift = event.shift
-  if (event.stage === 'published') {
-    shift.confirmations = []
-    shift.invite = null
-    shift.paused = false
-  }
-  if (event.stage === 'running') shift.checkin = { code: '', expiresAt: ctx.now, attempts: {} }
-  notify(state, ctx, from, event, '管理员已将本场移交给 ' + target.name + '，原负责人权限已结束。')
-  notify(
-    state,
-    ctx,
-    target.id,
-    event,
-    '管理员已指定你接任本场负责人，请核对名单和开放状态。' +
-      (event.stage === 'running' ? '请重新生成现场签到码。' : ''),
-  )
-}
 function updateEvent(state, ctx, cmd, user, event) {
   if (cmd.type === 'resubmit') {
     requireOwner(event, user)
@@ -283,8 +199,16 @@ function updateEvent(state, ctx, cmd, user, event) {
   }
   if (cmd.type === 'cancel') {
     requireOwner(event, user)
-    ensure(['published', 'pending', 'returned'].includes(event.stage), 'STAGE', '活动已开始或结束')
+    ensure(
+      ['published', 'pending', 'returned', 'checkin'].includes(event.stage),
+      'STAGE',
+      '已开场请使用中止活动',
+    )
     event.feedback = text(cmd.reason, '取消原因', 160)
+    event.shift.finalStaff = rules.staffing(state, event, ctx.now)
+    event.shift.checkin = null
+    event.closedAt = ctx.now
+    delete event.handoff
     event.stage = 'cancelled'
     event.shift.invite = null
     for (const id of interested(event)) notify(state, ctx, id, event, '活动已取消，' + event.feedback)
@@ -299,8 +223,7 @@ function updateEvent(state, ctx, cmd, user, event) {
   if (cmd.type === 'close') {
     requireOwner(event, user)
     ensure(event.stage === 'running', 'STAGE', '本场尚未开始或已结束')
-    event.stage = 'closed'
-    event.shift.checkin = null
+    finish(state, event, ctx)
   }
 }
 
@@ -433,12 +356,14 @@ function attendance(state, ctx, cmd, user, event) {
     requireOwner(event, user)
     if (cmd.type === 'start') {
       rules.mayStart(state, event, ctx)
-      event.stage = 'running'
+      event.stage = 'checkin'
+      shift.invite = null
+      shift.openedAt = ctx.now
       for (const row of shift.participants.filter((p) => p.status === 'pending')) {
         row.status = 'rejected'
         notify(state, ctx, row.userId, event, '本场已开始，未确认的岗位申请已关闭。')
       }
-    } else ensure(event.stage === 'running', 'STAGE', '本场未在签到')
+    } else ensure(['checkin', 'running'].includes(event.stage), 'STAGE', '本场未在签到')
     const end = rules.endTime(event)
     ensure(ctx.now < end, 'LATE', '已超过本场计划结束时间')
     shift.checkin = { code: ctx.code(), expiresAt: Math.min(ctx.now + 15 * 60000, end), attempts: {} }
@@ -446,7 +371,7 @@ function attendance(state, ctx, cmd, user, event) {
   }
   const p = rules.participant(event, user.id)
   ensure(
-    event.stage === 'running' && p && p.status === 'confirmed',
+    ['checkin', 'running'].includes(event.stage) && p && p.status === 'confirmed',
     'FORBIDDEN',
     '仅本场已确认的成员可签到',
   )
@@ -469,10 +394,15 @@ function attendance(state, ctx, cmd, user, event) {
 
 function settle(state, ctx, cmd, user, event) {
   requireOwner(event, user)
-  ensure(['running', 'closed'].includes(event.stage), 'STAGE', '尚未开始签到')
   ensure(cmd.userId !== user.id, 'FORBIDDEN', '不能自行核定')
-  const p = rules.participant(event, cmd.userId)
-  ensure(p && p.checkedAt !== null && p.status === 'confirmed', 'ATTENDANCE', '必须先完成现场签到')
+  const p = event.shift.participants.find(
+    (row) =>
+      row.userId === cmd.userId &&
+      ['confirmed', 'replaced'].includes(row.status) &&
+      row.checkedAt !== null,
+  )
+  ensure(p, 'ATTENDANCE', '必须先完成现场签到')
+  ensure(['running', 'closed'].includes(event.stage), 'STAGE', '请先确认正式开场')
   ensure(!p.outcome, 'DUPLICATE', '该参与记录已结算')
   const policy = event.rules.settlement
   const member = rules.memberOf(state, p.userId)
@@ -528,7 +458,14 @@ function settle(state, ctx, cmd, user, event) {
 }
 
 const handlers = {
-  takeover,
+  takeover: ownership,
+  offerHandoff: ownership,
+  reviewHandoff: ownership,
+  substitute: onsite,
+  delay: onsite,
+  begin: onsite,
+  abort: onsite,
+  backfill: onsite,
   resubmit: updateEvent,
   review: updateEvent,
   cancel: updateEvent,
@@ -582,6 +519,35 @@ function dispatch(state, ctx, cmd) {
   ensure(Object.prototype.hasOwnProperty.call(handlers, cmd.type), 'UNKNOWN', '不支持此操作')
   const event = state.events.find((e) => e.id === cmd.eventId)
   ensure(event && rules.canSee(event, user, cmd.token), 'NOT_FOUND', '活动不存在或无权查看')
+  // A form opened before A → B → A may still name the current owner.
+  if (
+    event.ownerId === user.id &&
+    [
+      'resubmit',
+      'offerHandoff',
+      'cancel',
+      'close',
+      'decide',
+      'assign',
+      'deliver',
+      'confirm',
+      'start',
+      'renewCode',
+      'settle',
+      'grant',
+      'backfill',
+      'substitute',
+      'delay',
+      'begin',
+      'abort',
+    ].includes(cmd.type)
+  ) {
+    ensure(
+      (cmd.ownerVersion ?? 0) === (event.lastTakeover?.revision || 0),
+      'STALE',
+      '负责人已变更，请刷新后重新操作',
+    )
+  }
   const result = handlers[cmd.type](state, ctx, cmd, user, event)
   return { eventId: event.id, ...result }
 }
@@ -618,7 +584,7 @@ function execute(original, ctx, cmd) {
   for (const event of state.events)
     if (membershipChanged || event.id === result.eventId) reconcile(state, ctx, event)
   const details =
-    cmd.type === 'takeover'
+    cmd.type === 'takeover' || (cmd.type === 'reviewHandoff' && cmd.accept)
       ? { handover: copy(state.events.find((e) => e.id === cmd.eventId).lastTakeover) }
       : {}
   record(state, ctx, cmd, digest, copy(result), details)

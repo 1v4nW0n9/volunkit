@@ -28,7 +28,12 @@ Page({
     const { editing, template, date, time } = this.data
     const form = createForm(editing ? null : template, { ...event.detail.value, date, time })
     const request = editing
-      ? { type: 'resubmit', eventId: this.eventId, ...form }
+      ? {
+          type: 'resubmit',
+          eventId: this.eventId,
+          ownerVersion: this.data.original.ownerVersion,
+          ...form,
+        }
       : { type: 'create', ...form }
     const result = await app.run(this, request, '已提交')
     if (result) {

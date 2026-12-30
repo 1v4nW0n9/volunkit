@@ -177,6 +177,12 @@ test('compiled WeChat templates and page handlers complete the role handoff and 
   await p.tap('checkin')
   assert.match(p.render().text, /已完成现场签到/)
   await p.choose('owner')
+  for (const id of ['a', 'b']) {
+    mini.answers.push(require('../core/validate').localTime(Date.now()), '现场签到表')
+    await p.tap('backfill', { id })
+  }
+  assert.ok(p.page.data.event.can.begin)
+  await p.tap('action', { action: 'begin' })
   mini.answers.push('90')
   await p.tap('participant', { action: 'settle', id: 'member' })
   await home.choose('member')
@@ -458,6 +464,7 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   assert.equal(checked.ok, true)
   assert.equal(checked.view.totalMinutes, 0)
   now += 90 * 60000
+  assert.ok((await call('host', 'begin', { eventId })).ok)
   assert.equal(
     (await call('host', 'settle', { eventId, userId: checked.view.me.id, minutes: 90 })).ok,
     true,

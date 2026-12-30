@@ -30,8 +30,9 @@ function badge(e, terms) {
     return {
       pending: '待审批',
       returned: '待修改',
-      running: '签到中',
-      closed: '已结束',
+      checkin: '签到中',
+      running: '进行中',
+      closed: e.interrupted ? '已中止' : '已结束',
       cancelled: '已取消',
     }[e.stage]
   if (e.myBooking) return '已预约'
@@ -146,26 +147,47 @@ function eventInfo(e, site) {
     : ''
   const roster = (e.roster || []).map((row) => {
     const checked = row.checkedAt !== null
+    const payable = e.own && checked && !row.outcome && ['running', 'closed'].includes(e.stage)
+    const detail =
+      row.status === 'replaced'
+        ? '已替补 · ' + row.reason
+        : row.unfit || (row.substitute ? '替补到岗' : '')
     return {
       ...row,
-      detail: row.outcome
-        ? row.outcome.minutes
-          ? row.outcome.minutes + ' 分钟'
-          : '已授予资质'
-        : checked
-          ? localTime(row.checkedAt).slice(11) + ' 签到'
-          : row.status === 'pending'
-            ? '待审核'
-            : '已确认',
+      detail: [
+        detail,
+        row.outcome
+          ? row.outcome.minutes
+            ? row.outcome.minutes + ' 分钟'
+            : '已授予资质'
+          : checked
+            ? localTime(row.checkedAt).slice(11) + ' 签到'
+            : row.status === 'pending'
+              ? '待审核'
+              : row.status === 'replaced'
+                ? ''
+                : '已确认',
+        row.amendment
+          ? '补录于 ' + localTime(row.amendment.recordedAt) + ' · ' + row.amendment.reason
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      replace: e.can.substitute && row.status === 'confirmed' && (!checked || !!row.unfit),
+      backfill: e.can.backfill && !checked && row.status === 'confirmed' && !row.unfit,
       decide: e.own && row.status === 'pending' && e.status.live,
-      settle: e.own && checked && !row.outcome && e.hourPolicy === 'approved_minutes',
-      grant: e.own && checked && !row.outcome && !!e.grantName,
+      settle: payable && e.hourPolicy === 'approved_minutes',
+      grant: payable && !!e.grantName,
     }
   })
   const actionCount = roster.filter((p) => p.decide || p.settle || p.grant).length
   return {
     ...e,
     ...dates,
+    onsiteLabel:
+      staff && ['checkin', 'running', 'closed'].includes(e.stage)
+        ? `原报名 ${staff.registered} 人 · 可上岗 ${staff.confirmed} 人 · 已签到 ${staff.arrived} 人，其中合格 ${staff.checked} 人`
+        : '',
     roster,
     actionCount,
     unit,
@@ -197,6 +219,8 @@ function eventInfo(e, site) {
           ? '培训后可授予「' + e.grantName + '」'
           : '仅记录出勤',
     task:
+      e.can.begin ||
+      e.can.reviewHandoff ||
       e.can.confirm ||
       e.can.review ||
       e.can.resubmit ||

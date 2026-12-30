@@ -76,7 +76,9 @@ function fromActivity(state, ctx, eventId) {
     batch.demands.push(row)
   }
   const slots = []
-  for (const participant of event.shift.participants.filter((p) => p.status === 'confirmed')) {
+  for (const participant of event.shift.participants.filter(
+    (p) => p.status === 'confirmed' || (p.status === 'replaced' && p.checkedAt),
+  )) {
     const member = rules.memberOf(state, participant.userId)
     const id = batch.volunteers.length + 1
     const values = {

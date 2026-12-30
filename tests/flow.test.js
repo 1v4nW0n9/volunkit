@@ -179,6 +179,7 @@ test('owner starts attendance, codes are scoped, minutes require check-in and on
   assert.equal(f.view('member').totalMinutes, 0)
   f.throws(() => f.act('member', 'settle', { userId: 'member', minutes: 90 }), 'FORBIDDEN')
   f.throws(() => f.act('owner', 'settle', { userId: 'owner', minutes: 90 }), 'FORBIDDEN')
+  f.kickoff()
   for (const minutes of [0, 121, 15.2])
     f.throws(() => f.act('owner', 'settle', { userId: 'member', minutes }), 'INVALID')
   f.act('owner', 'close')
@@ -321,11 +322,15 @@ test('attendance ends at the planned end even when a code was issued in the fina
   const f = fixture()
   const { parseTime } = require('../core/validate')
   f.open()
+  f.act('publisher', 'enroll')
   const end = parseTime(f.event().end)
   f.tick(end - f.now() - 60000)
   f.act('owner', 'start')
   assert.equal(f.event('owner').checkin.expires, f.event().end)
   f.act('member', 'checkin', { code: '628316' })
+  f.act('b', 'checkin', { code: '628316' })
+  f.act('publisher', 'checkin', { code: '628316' })
+  f.act('owner', 'begin')
   f.tick(60000)
   f.throws(() => f.act('a', 'checkin', { code: '628316' }), 'LATE')
   f.throws(() => f.act('owner', 'renewCode'), 'LATE')
@@ -463,6 +468,7 @@ test('legacy names never block participation receipts or project export; stored 
   f.state().members.find((m) => m.id === 'owner').name = '领\t队'
   f.state().members.find((m) => m.id === 'member').name = '员\n工'
   f.act('owner', 'start')
+  f.kickoff()
   f.act('owner', 'deliver', {
     bookingId: stored.shift.bookings[0].id,
     stage: 'done',
@@ -582,7 +588,8 @@ test('administrator reassignment is explicit, guarded by current ownership and l
   f.throws(() => transfer(), 'STALE')
   transfer({ userId: 'owner', previous: 'newcomer', ownerVersion: latest.ownerVersion })
   f.throws(() => transfer(), 'STALE')
-  f.act('owner', 'cancel', { reason: '场地变更' })
+  f.throws(() => f.act('owner', 'cancel', { reason: '旧表单' }), 'STALE')
+  f.act('owner', 'cancel', { reason: '场地变更', ownerVersion: f.event().ownerVersion })
   f.throws(() => transfer({ ownerVersion: f.state().revision - 1 }), 'STAGE')
 })
 test('running activity takeover expires the old check-in code and preserves completed attendance', () => {
@@ -600,9 +607,12 @@ test('running activity takeover expires the old check-in code and preserves comp
   assert.equal(f.event('owner').checkin, undefined)
   assert.equal(f.event('newcomer').checkin.expired, true)
   f.throws(() => f.act('member', 'checkin', { code: '628316' }), 'EXPIRED')
-  f.act('newcomer', 'renewCode')
+  const ownerVersion = f.event('newcomer').ownerVersion
+  f.act('newcomer', 'renewCode', { ownerVersion })
   f.act('member', 'checkin', { code: '628316' })
-  f.act('newcomer', 'settle', { userId: 'a', minutes: 50 })
-  f.act('newcomer', 'close')
+  f.kickoff()
+  f.act('newcomer', 'settle', { userId: 'a', minutes: 50, ownerVersion })
+  f.throws(() => f.act('newcomer', 'settle', { userId: 'a', minutes: 50, ownerVersion }), 'DUPLICATE')
+  f.act('newcomer', 'close', { ownerVersion })
   assert.equal(f.view('a').totalMinutes, 50)
 })

@@ -441,6 +441,20 @@ test('at 90% new reservations and applications stop but release, check-in, settl
   assert.ok(start.ok, start.message)
   const code = start.view.events.find((e) => e.id === f.family).checkin.code
   assert.ok((await act('member', 'checkin', { code })).ok)
+  for (const userId of ['a', 'b'])
+    assert.ok(
+      (
+        await act('owner', 'backfill', {
+          userId,
+          actual: require('../core/validate').localTime(
+            state.events.find((e) => e.id === f.family).startsAt,
+          ),
+          reason: '纸质名单',
+          requestId: 'paper-name-' + userId,
+        })
+      ).ok,
+    )
+  assert.ok((await act('owner', 'begin')).ok)
   assert.ok((await act('owner', 'settle', { userId: id('member'), minutes: 80 })).ok)
   assert.ok((await act('owner', 'close')).ok)
   assert.equal(c.data().state.records[0].minutes, 80)

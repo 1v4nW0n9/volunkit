@@ -260,11 +260,11 @@ test('the event engine and portable project agree on capacity, roles, receipts a
   assert.doesNotMatch(JSON.stringify(f.view('member')), /亲友丙|陪同丁/)
   throws(() => get('member'), 'FORBIDDEN')
   f.act('owner', 'start')
+  f.kickoff()
   const bookingId = f.event().reservations[0].id
   throws(() => f.act('guest', 'deliver', { bookingId, stage: 'done' }), 'FORBIDDEN')
   f.act('owner', 'deliver', { bookingId, stage: 'issue', note: '等候入场' })
   f.act('owner', 'deliver', { bookingId, stage: 'done', confirmedBy: '陪同丁' })
-  f.act('member', 'checkin', { code: '628316' })
   f.act('owner', 'settle', { userId: 'member', minutes: 105 })
   const p = get('owner'),
     report = view(p)

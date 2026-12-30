@@ -4,14 +4,25 @@ const r = require('./rules')
 const service = require('./service')
 const { grantFor } = require('./work/wechat')
 
-function roster(state, event) {
+function roster(state, event, now) {
   return event.shift.participants
-    .filter((p) => ['confirmed', 'pending'].includes(p.status))
+    .filter(
+      (p) =>
+        ['confirmed', 'pending', 'replaced'].includes(p.status) ||
+        (p.status === 'cancelled' && p.checkedAt),
+    )
     .map((p) => ({
       userId: p.userId,
       name: r.memberOf(state, p.userId).name,
       status: p.status,
       checkedAt: p.checkedAt,
+      ...(p.amendment ? { amendment: p.amendment } : {}),
+      ...(p.status === 'replaced' ? { reason: p.reason } : {}),
+      substitute: !!p.replaces,
+      unfit:
+        ['checkin', 'running'].includes(event.stage) && p.status === 'confirmed'
+          ? r.eligibility(event, r.memberOf(state, p.userId), now)
+          : '',
       outcome: p.outcome ? { minutes: p.outcome.minutes || 0, grant: p.outcome.grant || '' } : null,
     }))
 }
@@ -27,10 +38,23 @@ function projectEvent(state, ctx, event, user, token) {
   const reason = r.reasonFor(() => r.checkStaff(state, event, user, now))
   const mayBook = r.reasonFor(() => r.checkBooking(state, event, user, token, now))
   const startReason = r.reasonFor(() => r.mayStart(state, event, ctx))
+  const onSite = ['checkin', 'running'].includes(stage)
+  const transferable = ['pending', 'returned', 'published', 'checkin', 'running'].includes(stage)
+  const beginReason = r.reasonFor(() => r.mayBegin(state, event, ctx))
   const can = {
     review:
       user.admin && stage === 'pending' && user.id !== event.ownerId && user.id !== event.creatorId,
-    takeover: user.admin && ['pending', 'returned', 'published', 'running'].includes(stage),
+    takeover: user.admin && transferable,
+    offerHandoff: own && transferable,
+    reviewHandoff:
+      user.admin &&
+      transferable &&
+      !!event.handoff &&
+      ![event.ownerId, event.handoff.to].includes(user.id),
+    substitute: own && onSite && now < r.endTime(event),
+    begin: own && !beginReason,
+    delay: own && stage === 'checkin' && now < r.endTime(event),
+    backfill: own && (onSite || stage === 'closed'),
     resubmit: own && stage === 'returned',
     enroll: !reason,
     withdraw: !!mine && stage === 'published',
@@ -40,11 +64,11 @@ function projectEvent(state, ctx, event, user, token) {
     release: !!reservation && stage === 'published',
     share: ['scheduled', 'open', 'full'].includes(status.opening) && r.canShare(event, user),
     start: own && !startReason,
-    renewCode: own && stage === 'running' && now < r.endTime(event),
+    renewCode: own && onSite && now < r.endTime(event),
     close: own && stage === 'running',
-    cancel: own && ['published', 'pending', 'returned'].includes(stage),
+    cancel: own && ['published', 'pending', 'returned', 'checkin'].includes(stage),
     checkin:
-      stage === 'running' &&
+      onSite &&
       now < r.endTime(event) &&
       !!mine &&
       mine.status === 'confirmed' &&
@@ -62,6 +86,9 @@ function projectEvent(state, ctx, event, user, token) {
     end: localTime(r.endTime(event)),
     stage,
     feedback: event.feedback,
+    interrupted: !!event.interrupted,
+    delayedTo: event.delay ? localTime(event.delay.until) : '',
+    began: event.beganAt ? localTime(event.beganAt) : '',
     own,
     invited,
     can,
@@ -98,6 +125,7 @@ function projectEvent(state, ctx, event, user, token) {
       grantName: event.qualificationNames[policy.settlement.grant] || '',
       enrollReason: reason,
       startReason,
+      beginReason,
       urgent: shift.paused && status.staff.missing > 0 && status.live,
     })
   } else {
@@ -107,7 +135,13 @@ function projectEvent(state, ctx, event, user, token) {
   }
   if (can.share) dto.shareToken = shift.invite
   if (showRoster) {
-    dto.roster = roster(state, event)
+    dto.roster = roster(state, event, now)
+    dto.ownerVersion = event.lastTakeover?.revision || 0
+    if (can.substitute)
+      dto.substitutes = state.members
+        .filter((p) => r.canSubstitute(event, p, now))
+        .map(({ id, name }) => ({ id, name }))
+    if (event.handoff) dto.handoff = { ...event.handoff, name: r.memberOf(state, event.handoff.to).name }
     dto.reservations = shift.bookings
       .filter((b) => b.status === 'confirmed')
       .map((b) => ({
@@ -120,7 +154,7 @@ function projectEvent(state, ctx, event, user, token) {
       }))
   }
   if (user.admin && event.lastTakeover) dto.lastTakeover = event.lastTakeover
-  if (can.takeover) {
+  if (can.takeover || can.offerHandoff) {
     dto.ownerId = event.ownerId
     dto.ownerVersion = event.lastTakeover?.revision || 0
     dto.successors = state.members
@@ -132,7 +166,7 @@ function projectEvent(state, ctx, event, user, token) {
       .filter((person) => !r.reasonFor(() => r.checkStaff(state, event, person, now, true)))
       .map((m) => ({ id: m.id, name: m.name }))
   }
-  if (can.close) {
+  if (own && onSite) {
     dto.checkin = {
       code: shift.checkin.expiresAt > now ? shift.checkin.code : '',
       expires: localTime(shift.checkin.expiresAt),
