@@ -8,5 +8,6 @@ playwright-report/
 test-results/
 **/package-lock.json
 tests/output/
+tests/fixtures/compat/
 *.svg
 *.wxml

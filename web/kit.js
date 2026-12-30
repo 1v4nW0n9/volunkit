@@ -9,7 +9,7 @@ const online = require('./kit/online')
 const { handover } = require('./kit/team')
 const { ensure, RuleError } = require('../core/validate')
 const { label } = require('../core/service')
-const { LIMIT, FORMAT: TRANSFER } = require('../core/work/transfer')
+const { LIMIT, MAX_HOPS, FORMAT: TRANSFER } = require('../core/work/transfer')
 const migration = require('./kit/transfer')
 const { create, change, batchOf } = require('../core/work/project')
 const { inspect } = require('../core/work/inspect')
@@ -191,6 +191,7 @@ async function mutate(cmd) {
 function save() {
   ensure(ui.role === 'admin', 'ACCESS', '只有管理员可以保存项目')
   const p = ui.project
+  const full = !site.online && ui.travel?.trail?.length >= MAX_HOPS
   confirm(
     '保存项目文件',
     html`<b>${p.title} · 第 ${p.revision} 版</b><p>包含 ${p.batches.length} 个批次的完整明细、排班、进度及历史。文件未加密，请存入受控目录，勿在群内发送。</p>
@@ -199,13 +200,15 @@ function save() {
         ? html`<div class="warning">这是虚构样例，不能作为正式项目迁入线上。</div>`
         : site.online
           ? html`<div class="note">这是独立备份。切换工作端并保留回迁路径，请使用「迁移项目」。</div>`
-          : ui.travel?.trail?.length
-            ? html`<div class="note">本次保存将保留离线交接路径。切换到网页或微信时请使用「迁移项目」。</div>`
-            : ''
+          : full
+            ? html`<div class="warning">已达 ${MAX_HOPS} 次交接上限。本次只保存普通备份，含项目明细和操作记录，不再包含交接路径。可在空实例恢复，无法接回已暂停的来源端。</div>`
+            : ui.travel?.trail?.length
+              ? html`<div class="note">本次保存将保留离线交接路径。切换到网页或微信时请使用「迁移项目」。</div>`
+              : ''
     }`,
-    '下载交接文件',
+    full ? '下载普通备份' : '下载交接文件',
     async () => {
-      const file = !site.online && ui.travel?.trail?.length ? await migration.backup(ui) : p
+      const file = !full && !site.online && ui.travel?.trail?.length ? await migration.backup(ui) : p
       download(
         'VolunKit-' + (p.sample ? '样例' : '项目') + '-v' + p.revision + '-' + Date.now() + '.json',
         JSON.stringify(file),

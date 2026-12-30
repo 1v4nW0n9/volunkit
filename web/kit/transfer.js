@@ -10,7 +10,7 @@ const newId = () =>
 
 async function digest(payload) {
   ensure(crypto.subtle, 'CRYPTO', '请在本机文件、localhost 或 HTTPS 下使用带校验的迁移文件')
-  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  const bytes = new TextEncoder().encode(travel.signingText(payload))
   const result = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(result), (b) => b.toString(16).padStart(2, '0')).join('')
 }
@@ -28,7 +28,9 @@ async function packet(ui, pending) {
 }
 async function examine(raw, ui, request) {
   const payload = travel.unpack(raw)
-  travel.verify(payload, raw.sha256, await digest(payload))
+  let computed = await digest(raw)
+  if (!raw.encoding && raw.sha256 !== computed) computed = await digest(payload)
+  travel.verify(payload, raw.sha256, computed)
   const last = payload.history.at(-1)
   if (!site.online && !ui.travel?.pending && last.from === 'offline' && last.to !== mode) {
     // Re-open the exact file that left this offline device as a paused source.

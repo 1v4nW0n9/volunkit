@@ -99,7 +99,8 @@ function verifyShifts(batch) {
         })
       } else ensure(slot.at === null && slot.by === '', 'SHIFT', '未核定记录不能有核定信息')
       reserve(index, person.id, interval)
-      shift.slots.push({ ...slot })
+      const { person: id, checkedAt, minutes, by, at } = slot
+      shift.slots.push({ person: id, checkedAt, minutes, by, at })
     }
   }
   return shifts

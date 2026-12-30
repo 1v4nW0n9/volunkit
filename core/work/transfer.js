@@ -9,6 +9,8 @@ const { restore } = require('./portable')
 const { inspect } = require('./inspect')
 const { ledger } = require('./shifts')
 
+const { canonical } = require('../history')
+const ENCODING = 'sorted-json-1'
 const FORMAT = 'volunkit-transfer-1'
 const LIMIT = MAX_BYTES + 64 * 1024
 const WECHAT_LIMIT = 2 * 1024 * 1024
@@ -52,10 +54,15 @@ function checkpoint(project, trail, hop) {
 function outgoing(project, trail, pending) {
   const history = path([...trail, pending], project.revision)
   ensure(pending.revision === project.revision, 'STALE', '项目已变更，请重新交接')
-  return { format: FORMAT, history, project: restore(project) }
+  return { format: FORMAT, encoding: ENCODING, history, project: restore(project) }
 }
 function unpack(file) {
-  keys(file, ['format', 'history', 'project', 'sha256'], '迁移文件')
+  keys(file, ['format', 'encoding', 'history', 'project', 'sha256'], '迁移文件')
+  ensure(
+    file.encoding === undefined || file.encoding === ENCODING,
+    'TRANSFER',
+    '不支持此迁移文件的校验格式',
+  )
   ensure(
     file.format === FORMAT && typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/.test(file.sha256),
     'TRANSFER',
@@ -68,18 +75,31 @@ function unpack(file) {
     'TRANSFER',
     '交接版本和项目版本不一致',
   )
-  return { format: FORMAT, history, project }
+  return file.encoding
+    ? { format: FORMAT, encoding: ENCODING, history, project }
+    : { format: FORMAT, history, project }
 }
 function verify(payload, supplied, computed) {
   ensure(supplied === computed, 'CHECKSUM', '文件校验失败。请向发送方索取原始文件')
   return payload
 }
+// Verify the fields on the wire, independently of defaults or field order
+// introduced by a later restore(). Legacy packets have no encoding tag.
+function signingText(data) {
+  const { format, encoding, history, project } = data
+  return encoding === ENCODING
+    ? canonical({ format, encoding, history, project })
+    : JSON.stringify({ format, history, project })
+}
 function seal(payload, sha256) {
-  return { ...payload, sha256: sha256(JSON.stringify(payload)) }
+  const data = { ...payload, encoding: ENCODING }
+  return { ...data, sha256: sha256(signingText(data)) }
 }
 function read(file, sha256) {
   const payload = unpack(file)
-  return verify(payload, file.sha256, sha256(JSON.stringify(payload)))
+  let digest = sha256(signingText(file))
+  if (!file.encoding && file.sha256 !== digest) digest = sha256(signingText(payload))
+  return verify(payload, file.sha256, digest)
 }
 function returnsTo(current, travel, incoming) {
   const { project: next, history } = incoming
@@ -197,6 +217,8 @@ module.exports = {
   FORMAT,
   LIMIT,
   WECHAT_LIMIT,
+  MAX_HOPS,
+  signingText,
   modes,
   checkpoint,
   outgoing,

@@ -619,3 +619,36 @@ test('administrator confirms displacement and cleanup and issues desk access onl
     await team.close()
   }
 })
+test('offline save offers a plain restorable backup when the last handoff has been used', async ({
+  page,
+}) => {
+  const transfer = require('../../core/work/transfer')
+  const { createHash } = require('node:crypto')
+  const p = jointProject()
+  const hops = Array.from({ length: transfer.MAX_HOPS }, (_, i) => ({
+    from: i === 0 ? 'web' : 'offline',
+    to: 'offline',
+    id: 'offline_history_' + i,
+    at: NOW + i,
+    revision: p.revision,
+  }))
+  const last = hops.pop()
+  const file = transfer.seal(transfer.outgoing(p, hops, last), (s) =>
+    createHash('sha256').update(s).digest('hex'),
+  )
+  const url = 'http://127.0.0.1:4173/VolunKit.html'
+  await page.route(url, (r) =>
+    r.fulfill({
+      path: path.join(process.env.VOLUNKIT_UI_BUILD, 'VolunKit.html'),
+      contentType: 'text/html; charset=utf-8',
+    }),
+  )
+  await page.goto(url)
+  await openFile(page, file)
+  await click(page, 'save')
+  await expect(page.locator('dialog')).toContainText('无法接回已暂停的来源端')
+  const saved = await takeDownload(page)
+  expect(saved).toEqual(p)
+  await page.reload()
+  await openFile(page, saved)
+})
