@@ -4,14 +4,15 @@ const { randomBytes } = require('node:crypto')
 const { fixture } = require('../../tests/fixture')
 const { handler } = require('../../cloudfunctions/volunkit/service')
 const TABLE = 'volunkit_contract'
-function isolate(db, key) {
+function isolate(db, key, names = ['deployment']) {
   const scope = (source) => ({
     collection(name) {
       if (name !== 'volunkit') throw Error('wrong collection')
       return {
         doc(id) {
-          if (id !== 'deployment') throw Error('unexpected test document')
-          return source.collection(TABLE).doc(key)
+          const index = names.indexOf(id)
+          if (index < 0) throw Error('unexpected test document')
+          return source.collection(TABLE).doc(names.length === 1 ? key : key + '_' + index)
         },
       }
     },
@@ -90,4 +91,4 @@ async function probe(db, count = 12, capacity = 1) {
     await doc.remove()
   }
 }
-module.exports = { probe }
+module.exports = { probe, isolate }
