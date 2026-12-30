@@ -69,7 +69,19 @@ function metrics(batch, report) {
   </button>`,
   )}</div>`
 }
-function quick() {
+function intakeBlocked(ui, b) {
+  if (ui.role === 'desk') return ui.remote.intakeBlocked || ''
+  return b.plan.opening ? registration(b, site.online ? ui.remote.asOf : Date.now()).reason : ''
+}
+function quick(ui, b) {
+  const reason = intakeBlocked(ui, b)
+  if (reason)
+    return html`<div class="stack"><small>${reason}</small>${
+      ui.role === 'admin' &&
+      html`<div class="flex wrap">
+    ${button('import', '核对已有表格', 'light', 'upload', 'demands')}
+    ${button('add', '补录纸单', 'light', 'plus', 'demands')}</div>`
+    }</div>`
   return html`<div class="flex wrap">
     ${button('import', '导入表格', 'primary', 'upload', 'demands')}
     ${button('add', '人工登记', 'light', 'plus', 'demands')}
@@ -115,7 +127,7 @@ function summary(ui, b, r) {
     ${
       !r.lines.length &&
       html`<div class="panel box launch">
-      <div><h2>从第一条需求开始</h2><p>可以上传 Excel、粘贴表格，或直接代录。已有名单会保留。</p></div>${quick()}</div>`
+      <div><h2>从第一条需求开始</h2><p>${intakeBlocked(ui, b) ? '请先核对开放条件，已有登记保留。' : '可以上传 Excel、粘贴表格，或直接代录。已有名单会保留。'}</p></div>${quick(ui, b)}</div>`
     }
     <div class="split">
       ${block('接下来要做', actions.length ? html`<div class="queue">${actions.map(([n, key, text, ico]) => html`<button data-action="go" data-value="${key}">${icon(ico, 19)}<span class="grow">${text}</span>${pill(n, key === 'issues' || key === 'followup')}${icon('right', 15)}</button>`)}</div>` : empty(r.lines.length ? '本批暂无待处理事项' : '添加记录后，这里会提示待办。', line('go', '查看需求名单', 'demands')))}
@@ -212,7 +224,15 @@ function records(ui, b, kind, r = inspect(b, kind)) {
       ),
     )}
     </div>`
-  return block(names[kind], body, frozen ? '仅可排除无效记录' : tableControls(kind))
+  return block(
+    names[kind],
+    body,
+    frozen
+      ? '仅可排除无效记录'
+      : kind === 'demands' && intakeBlocked(ui, b)
+        ? '暂停新增'
+        : tableControls(kind),
+  )
 }
 function limits(ui, b, r) {
   const { plan } = b
@@ -458,7 +478,7 @@ function board(ui, b) {
         <div class="grow"><h1>${b.name}</h1>
           <small data-sync role="status">${ui.exercise ? '本页角色演练 · 操作只更新虚构样例' : site.online ? '已连接团队服务器 · 自动更新中' : ui.dirty ? '本页有未导出的改动，请及时保存项目' : '仅在当前页面处理，关闭前请保存项目'}</small>
         </div>
-        <div class="flex wrap">${!b.order && ['overview', 'demands'].includes(tab) && !!r.lines.length && quick()}
+        <div class="flex wrap">${!b.order && ['overview', 'demands'].includes(tab) && (!!r.lines.length || (tab === 'demands' && intakeBlocked(ui, b))) && quick(ui, b)}
           ${admin && !['resources', 'history', 'team'].includes(tab) && button('export', '导出', 'light', 'download')}
         </div>
       </div>
@@ -472,4 +492,4 @@ function board(ui, b) {
     </main>
   </div>`
 }
-module.exports = { board, menu, filtered }
+module.exports = { board, menu, filtered, intakeBlocked }

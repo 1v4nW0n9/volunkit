@@ -162,7 +162,7 @@ function settings(batch, run) {
       ${select('opening', '自主登记条件', Object.entries(openings), p.opening || 'independent', 'full')}
       <small class="full">联动时，须启用排班并设置最低人数。调整规则或班次、出现缺员后须重新确认。原登记保留。</small>
       ${select('strategy', '分配策略', Object.entries(strategies), p.strategy, 'full')}</div>
-      <small>统一时间作用于网页自主登记，负责人可核实后补录。优先名册与抽签在截止后由管理员一次性执行。抽签以每条需求为单位。</small></details>
+      <small>统一时间作用于自主登记。启用岗位联动后，人工新增也须等到开放，管理员可凭依据补录已有纸单或表格。优先名册与抽签在截止后由管理员一次性执行。抽签以每条需求为单位。</small></details>
     <details><summary>服务范围、配额与名册</summary>
       <div class="stack"><p class="small">清单留空表示不限。每行一个名称，可写“名称=上限”。清单有值时，未列入的名称会进入待核对。</p>
       ${textArea('areas', p.areaLabel + '清单', describe(p.areas), p.areaLabel + '名称=20')}

@@ -681,6 +681,22 @@ test('staff-linked public intake requires each minimum, two distinct confirmatio
   throws(() => send(zero), 'WINDOW')
   throws(() => run(zero, 'submit', { kind: 'demands', values: household('a') }), 'WINDOW')
   throws(() => confirm(zero, 'leader'), 'OPENING')
+  const paper = { type: 'add', source: 'paper', kind: 'demands', batchId: 1, values: household('P') }
+  const intake = { kind: 'demands', rows: [{ values: paper.values }] }
+  const desk = role('desk', '值班甲')
+  assert.match(scopedView(zero, desk, NOW).intakeBlocked, /岗位/)
+  throws(() => scopedChange(zero, desk, paper, ctx), 'WINDOW')
+  throws(() => scopedChange(zero, desk, { ...paper, paperReason: '已有纸单' }, ctx), 'ACCESS')
+  throws(() => run(zero, 'import', intake), 'WINDOW')
+  throws(
+    () => run(zero, 'add', { ...paper, source: 'phone', confirmed: true, paperReason: '已有纸单' }),
+    'WINDOW',
+  )
+  const added = run(zero, 'import', { ...intake, paperReason: '核实之前纸质记录' })
+  assert.match(added.audit.at(-1).message, /核实之前纸质记录/)
+  assert.equal(visible(added), false)
+  assert.equal(run(added, 'import', intake), added)
+  assert.equal(view(added).units, 3)
   const p = run(zero, 'schedule')
   assert.equal(visible(run(linked('staff'), 'schedule')), true)
   assert.equal(visible(p), false)
@@ -690,6 +706,7 @@ test('staff-linked public intake requires each minimum, two distinct confirmatio
   throws(() => confirm(led, 'publisher', 'ＬＥＡＤＥＲ'), 'FORBIDDEN')
   const enabled = confirm(led, 'publisher')
   assert.equal(visible(enabled), true)
+  assert.equal(view(scopedChange(enabled, desk, paper, ctx).project).units, 3)
   const booked = send(enabled)
   assert.equal(view(booked).units, 3)
   assert.deepEqual(restore(copy(booked)), booked)

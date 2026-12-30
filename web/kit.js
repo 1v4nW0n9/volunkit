@@ -4,7 +4,7 @@ const { home, help, savePackage, deployForm, starterForm } = require('./kit/home
 const { shareMethod, complete, bindMethod, importMethod } = require('./kit/template')
 const { FORMAT: METHOD } = require('../core/work/template')
 const { starter } = require('../io/deployment')
-const { board, menu, filtered } = require('./kit/board')
+const { board, menu, filtered, intakeBlocked } = require('./kit/board')
 const { showBrand, createForm, settings, editForm, shiftForm, progressForm } = require('./kit/editor')
 const { importForm, exportForm, print } = require('./kit/files')
 const online = require('./kit/online')
@@ -134,10 +134,41 @@ function confirm(title, description, submit, handler) {
   form(title, html`<div class="stack">${description}</div>`, submit, handler)
 }
 function preview(cmd) {
-  return batchOf(change(ui.project, { batchId: ui.batchId, ...cmd }, ctx()), ui.batchId)
+  // This throwaway preview still has to classify identical and conflicting
+  // rows. Committing new rows requires the administrator's own evidence.
+  const paper =
+    cmd.type === 'import' && cmd.kind === 'demands' && ui.role === 'admin' && current().plan.opening
+  const trial = paper ? { ...cmd, paperReason: '本机预览' } : cmd
+  return batchOf(change(ui.project, { batchId: ui.batchId, ...trial }, ctx()), ui.batchId)
 }
 async function mutate(cmd) {
   ensure(!ui.travel?.pending, 'FROZEN', '项目已暂停写入')
+  if (cmd.kind === 'demands' && ['add', 'import'].includes(cmd.type) && !cmd.paperReason) {
+    const reason = intakeBlocked(ui, current())
+    if (reason) {
+      ensure(
+        ui.role === 'admin' && (cmd.type === 'import' || cmd.source === 'paper'),
+        'WINDOW',
+        reason + '。仅管理员可补录已有纸单或表格',
+      )
+      const { revision, id: projectId } = ui.project,
+        batchId = ui.batchId
+      return confirm(
+        '核对原登记依据',
+        html`<p>${reason}。仅可补录已受理的记录，补录会占用名额。此次操作不会开放新登记。</p>
+        ${field('paperReason', '补录原因与依据', '', { limit: 80, required: true, placeholder: '例如 现场已受理的纸单' })}`,
+        '确认补录',
+        (data) => {
+          ensure(
+            ui.project?.id === projectId && ui.project.revision === revision && ui.batchId === batchId,
+            'STALE',
+            '名单已变化，请重新核对',
+          )
+          return mutate({ ...cmd, paperReason: label(data.paperReason, '补录原因与依据', 80) })
+        },
+      )
+    }
+  }
   if (cmd.kind === 'demands' && ['edit', 'restore'].includes(cmd.type) && !cmd.confirmDisplacement) {
     try {
       preview(cmd)
@@ -486,7 +517,14 @@ const actions = {
     ui.num = Number(key)
     render(true)
   },
-  add: (key) => editForm(current(), key, null, 'desk', mutate),
+  add: (key) =>
+    editForm(
+      current(),
+      key,
+      null,
+      key === 'demands' && intakeBlocked(ui, current()) ? 'paper' : 'desk',
+      mutate,
+    ),
   phone: () => editForm(current(), 'demands', null, 'phone', mutate),
   edit: (key) => editForm(current(), kind(), selected(key), 'desk', mutate),
   exclude: (key) =>

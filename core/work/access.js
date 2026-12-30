@@ -167,7 +167,14 @@ function scopedView(project, grant, now, reportFor = inspect) {
   }
   if (grant.role === 'reviewer') return { ...head, actor: grant.actor, rows: reviewRows(batch) }
   if (grant.role === 'desk' || grant.role === 'planner')
-    return { ...head, actor: grant.actor, project: projection(project, batch, grant.role) }
+    return {
+      ...head,
+      actor: grant.actor,
+      project: projection(project, batch, grant.role),
+      ...(grant.role === 'desk' && plan.opening
+        ? { intakeBlocked: registration(batch, now).reason }
+        : {}),
+    }
   if (grant.role === 'intake') {
     const { open, reason } = registration(batch, now)
     const { code: _code, ...fields } = table(plan, 'demands').fields
@@ -226,6 +233,7 @@ function staffChange(project, grant, input, actor, batch) {
   ensure(input.batchId === batchId, 'ACCESS', '没有该批次的权限')
   const tableOp = ['import', 'add', 'edit', 'exclude', 'restore'].includes(input.type)
   if (grant.role === 'desk') {
+    ensure(input.paperReason === undefined, 'ACCESS', '请由管理员核对例外补录')
     const task = ['assign', 'assignArea', 'progress'].includes(input.type)
     ensure((tableOp && input.kind === 'demands') || task, 'ACCESS', '仅可处理本批需求和任务')
     ensure(!input.correct, 'ACCESS', '请联系管理员更正已分配或完成的任务')

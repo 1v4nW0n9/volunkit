@@ -16,7 +16,7 @@ const {
   timestamp,
   policy,
 } = require('./plan')
-const { requireOpen, confirmOpening, resetOpening } = require('./opening')
+const { registration, requireOpen, confirmOpening, resetOpening } = require('./opening')
 const { compareImport } = require('./import')
 const { fields, inspect } = require('./inspect')
 const { schedule, verifyShifts } = require('./shifts')
@@ -100,6 +100,18 @@ function intake(batch, kind, cmd, revision, ctx) {
     ensure(origin !== 'phone' || cmd.confirmed === true, 'CONSENT', '请回读登记内容并确认获得代办授权')
     rows = [{ values: cmd.values }]
   }
+  let exception = ''
+  if (kind === 'demands' && batch.plan.opening && origin !== 'self') {
+    const gate = registration(batch, ctx.now)
+    if (!gate.open) {
+      ensure(
+        ['paper', 'sheet'].includes(origin) && cmd.paperReason !== undefined,
+        'WINDOW',
+        gate.reason + '。仅管理员可核实补录已有纸单或表格',
+      )
+      exception = ' · ' + gate.reason + '期间补录 · ' + label(cmd.paperReason, '原登记依据', 80)
+    }
+  }
   const b = batch[kind],
     first = b.length + 1 + (kind === 'demands' ? batch.cleared?.length || 0 : 0)
   ensure(
@@ -115,7 +127,7 @@ function intake(batch, kind, cmd, revision, ctx) {
     ensure(kind === 'demands', 'ACCESS', '仅可登记需求')
     requireOpen(batch, ctx.now)
   }
-  return `${names[kind]} · ${sources[origin]} ${rows.length} 条，从第 ${first} 条起${origin === 'phone' ? '，已回读确认' : ''}`
+  return `${names[kind]} · ${sources[origin]} ${rows.length} 条，从第 ${first} 条起${origin === 'phone' ? '，已回读确认' : ''}${exception}`
 }
 function purge(batch, cmd, revision) {
   keys(cmd, ['type', 'batchId', 'ids'], '清理自主登记')

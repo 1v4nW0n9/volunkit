@@ -553,6 +553,22 @@ test('staff gate uses the same approval steps on the role pages and the registra
     await field(p, 'role').selectOption(role)
     await submit(p)
   }
+  await click(p, 'add', 'demands')
+  await expect(field(p, 'source')).toHaveValue('paper')
+  for (const [key, value] of Object.entries({
+    code: 'P-321',
+    reference: '补录家庭',
+    adults: '1',
+    children: '1',
+  }))
+    await field(p, key).fill(value)
+  await submit(p)
+  await field(p, 'paperReason').fill('核实纸单')
+  await submit(p)
+  await p.locator('select[name=nav]').selectOption('overview')
+  await choose('desk')
+  await expect(p.locator('main')).toContainText('岗位尚未配齐')
+  await expect(action(p, 'add', 'demands')).toHaveCount(0)
   await choose('intake')
   await expect(p.locator('#submit')).toHaveCount(0)
   await expect(p.locator('main')).toContainText('岗位尚未配齐')
