@@ -1,4 +1,5 @@
-const { ensure, keys, parseTime, localTime, RuleError } = require('../validate')
+const { ensure, keys, parseTime, localTime, RuleError, singleLine } = require('../validate')
+const { ledger, splitTotals } = require('./fulfillment')
 const { parties, capacity, approvedMinutes } = require('../service')
 const { forms, normalize, table, interval, formulaMark } = require('./plan')
 
@@ -73,10 +74,7 @@ function population(batch, kind) {
     if (!code) errors.push('缺少编号')
     else if (names.get(code) > 1) errors.push('编号重复，请核对原始记录')
     if (
-      Object.entries(f).some(
-        ([k, v]) =>
-          (k !== 'skills' && v.length > 48) || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v),
-      )
+      Object.entries(f).some(([k, v]) => (k !== 'skills' && v.length > 48) || !singleLine(row.values[k]))
     )
       errors.push('字段过长、含换行或控制字符')
     if (Object.values(f).some((v) => v.includes(formulaMark)))
@@ -108,6 +106,7 @@ function population(batch, kind) {
       } else {
         const plan = batch.plan
         Object.assign(result, forms[plan.form].demand(f, plan, errors))
+        if (row.movements) result.split = ledger(result.units, row.movements).totals
         if (!errors.length)
           result.parties = parties(
             {
@@ -223,6 +222,7 @@ function inspect(batch, kind = 'demands') {
   return {
     ...report,
     areas,
+    split: splitTotals(ready),
     resources: resources(ready),
     units: sum(ready, 'units'),
     children: sum(ready, 'children'),
@@ -231,4 +231,13 @@ function inspect(batch, kind = 'demands') {
     open: ready.filter((r) => r.task.stage === 'issue').length,
   }
 }
-module.exports = { fields, sum, done, resources, inspect, groups }
+// Restricted to one command. Only inspect the original batch or a completed
+// replacement. Never carry derived rows between requests, roles or edits.
+function reports() {
+  const seen = new WeakMap()
+  return (batch) => {
+    if (!seen.has(batch)) seen.set(batch, inspect(batch))
+    return seen.get(batch)
+  }
+}
+module.exports = { fields, sum, done, resources, inspect, groups, reports }

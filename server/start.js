@@ -17,7 +17,7 @@ function start({ home, html, port, origin }) {
   const server = webServer(db, html, origin)
   server.on('close', () => db.close())
   server.on('error', (error) => {
-    console.error('启动失败，请检查端口或文件权限。', error.code)
+    console.error('启动失败，请检查端口或文件权限。', 'code' in error ? error.code : 'SERVER')
     process.exitCode = 1
   })
   server.listen(port, '127.0.0.1', () => {

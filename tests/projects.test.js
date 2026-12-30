@@ -160,6 +160,12 @@ test('scheduled public intake trusts server time, separates roles and supports f
   for (const id of ['A', 'B', 'C']) lottery = add(lottery, household(id))
   lottery = run(lottery, 'allocate', {}, after)
   assert.equal(view(lottery).ready[0].id, 2)
+  assert.deepEqual(batch(lottery).draws, [0, 0])
+  const forged = copy(lottery)
+  batch(forged).draws[0] = 1
+  throws(() => restore(forged), 'ORDER')
+  delete batch(forged).draws
+  assert.deepEqual(batch(restore(forged)).order, batch(lottery).order)
   assert.deepEqual(restore(copy(lottery)), lottery)
   throws(() => run(lottery, 'allocate', {}, after), 'ORDER')
   throws(() => add(lottery, household('D')), 'CLOSED')
@@ -254,11 +260,11 @@ test('the event engine and portable project agree on capacity, roles, receipts a
   assert.doesNotMatch(JSON.stringify(f.view('member')), /亲友丙|陪同丁/)
   throws(() => get('member'), 'FORBIDDEN')
   f.act('owner', 'start')
+  f.kickoff()
   const bookingId = f.event().reservations[0].id
   throws(() => f.act('guest', 'deliver', { bookingId, stage: 'done' }), 'FORBIDDEN')
   f.act('owner', 'deliver', { bookingId, stage: 'issue', note: '等候入场' })
   f.act('owner', 'deliver', { bookingId, stage: 'done', confirmedBy: '陪同丁' })
-  f.act('member', 'checkin', { code: '628316' })
   f.act('owner', 'settle', { userId: 'member', minutes: 105 })
   const p = get('owner'),
     report = view(p)
@@ -298,6 +304,12 @@ test('offline → web → WeChat → offline retains project identity, protects 
     seq = 0
   function send(actor, type, fields = {}, key) {
     const input = { type, ...fields }
+    if (['workspaceGrant', 'workspaceRevoke'].includes(type))
+      input.accessVersion = state.workspace.accessVersion
+    if (type === 'workspaceGrant') {
+      input.role = 'worker'
+      if (input.bind) input.revision = state.workspace.project.revision
+    }
     if (!['workspaceView', 'workspaceExport'].includes(type))
       input.requestId = key || 'action_id_' + ++seq
     const result = request(state, demoContext(f.config, actor, NOW), input)
@@ -342,7 +354,7 @@ test('offline → web → WeChat → offline retains project identity, protects 
     revision: reply.workspace.revision,
     operation: { type: 'progress', id: 2, stage: 'done' },
   })
-  send('admin', 'workspaceGrant', { userId: 'member', area: '' })
+  send('admin', 'workspaceRevoke', { userId: 'member' })
   throws(() => send('member', 'workspaceView'), 'FORBIDDEN')
   throws(() => send('member', 'workspaceExport'), 'FORBIDDEN')
   const saved = restore(send('admin', 'workspaceExport').project)
@@ -453,4 +465,405 @@ test('optional roles, corrected shifts and reversed approval remain auditable wi
   assert.equal(batch(p).shifts[0].slots[0].checkedAt, null)
   assert.deepEqual(restore(copy(p)), p)
   throws(() => restore({ ...p, batches: [{ ...batch(p), shifts: [null] }] }), 'INVALID')
+})
+test('area scope and handover follow canonical spelling when the first row is excluded', () => {
+  const { grantScope } = require('../core/work/access')
+  const { authorizeHandover, loads } = require('../core/work/dispatch')
+  let p = project('individual')
+  for (const [code, area] of [
+    ['1', 'a组'],
+    ['2', 'Ａ组'],
+    ['3', 'B组'],
+  ])
+    p = add(p, { code, area, reference: '成员' + code })
+  const east = { ...grantScope(p, 'worker', 1, 'A组'), actor: '志愿者' }
+  const other = { ...east, actor: '乙' }
+  p = run(p, 'exclude', { id: 1, kind: 'demands', reason: '重复' })
+  assert.equal(view(p).ready.find((r) => r.id === 2).area, 'Ａ组')
+  assert.deepEqual(
+    scopedView(p, east, NOW).rows.map((r) => r.id),
+    [2],
+  )
+  p = scopedChange(p, east, { type: 'claim', id: 2 }, ctx).project
+  assert.ok(loads(view(p), [east], 1, NOW).find((g) => g.from === east.actor).covered)
+  const cmd = { batchId: 1, type: 'handover', area: 'Ａ组', from: east.actor, owner: other.actor }
+  authorizeHandover(cmd, [other], NOW)
+  p = change(p, { ...cmd, area: 'a组' }, ctx)
+  assert.deepEqual(
+    scopedView(p, other, NOW).rows.map((r) => r.reference),
+    ['成员2'],
+  )
+  assert.throws(() => scopedChange(p, east, { type: 'claim', id: 3 }, ctx), { code: 'ACCESS' })
+})
+test('clearing unassigned self submissions releases capacity without recycling identifiers or changing other tasks', () => {
+  let p = project('individual', { limit: 2 })
+  const submit = (code) =>
+    run(p, 'submit', { kind: 'demands', values: { code, area: '一组', reference: code } })
+  p = submit('清除此项')
+  p = submit('保留本人')
+  p = add(p, { code: '人工', reference: '人工', area: '一组' })
+  p = run(p, 'claim', { id: 2 })
+  for (const id of [2, 3]) assert.throws(() => run(p, 'purge', { ids: [id] }), { code: 'PURGE' })
+  const before = copy(p)
+  p = run(p, 'purge', { ids: [1] })
+  assert.doesNotMatch(JSON.stringify(p), /清除此项/)
+  assert.deepEqual(
+    view(p)
+      .ready.map((r) => r.id)
+      .sort(),
+    [2, 3],
+  )
+  p = submit('新登记')
+  assert.equal(view(p).waiting[0].id, 4)
+  assert.deepEqual(restore(copy(p)), p)
+  p = run(p, 'progress', { id: 2, stage: 'done' })
+  assert.equal(batch(p).demands[0].task.stage, 'done')
+  assert.equal(batch(p).demands[1].task.stage, 'pending')
+  assert.throws(() => run(p, 'progress', { id: 1, stage: 'done' }), { code: 'TASK' })
+  const forged = copy(p)
+  delete batch(forged).cleared
+  assert.throws(() => restore(forged), { code: 'FORMAT' })
+  const { checkpoint, receive, outgoing } = require('../core/work/transfer')
+  const start = checkpoint(before, [], { id: 'safe-transfer-0001', at: NOW, from: 'web', to: 'offline' })
+  const back = checkpoint(p, [start], { id: 'safe-transfer-0002', at: NOW, from: 'offline', to: 'web' })
+  assert.deepEqual(
+    receive(outgoing(p, [start], back), 'web', before, { trail: [], pending: start }).project,
+    p,
+  )
+})
+test('restoring an early submission or editing its size requires explicit acknowledgement of a displaced household', () => {
+  let p = project('individual', { limit: 1 })
+  p = add(p, { code: 'first', reference: '早' })
+  p = run(p, 'exclude', { kind: 'demands', id: 1, reason: '暂不参加' })
+  p = run(p, 'submit', { kind: 'demands', values: { code: 'second', reference: '后' } })
+  const action = { kind: 'demands', id: 1 }
+  assert.throws(() => run(p, 'restore', action), { code: 'DISPLACES' })
+  const fixed = run(p, 'restore', { ...action, confirmDisplacement: true })
+  assert.equal(view(fixed).waiting[0].id, 2)
+  assert.match(fixed.audit.at(-1).message, /候补/)
+  let q = project('family', { limit: 5, children: 5 })
+  q = add(q, { ...household('a'), adults: '1', children: '1' })
+  q = run(q, 'submit', { kind: 'demands', values: { ...household('b'), adults: '1', children: '1' } })
+  const edit = { kind: 'demands', id: 1, values: { ...household('a'), adults: '1', children: '3' } }
+  assert.throws(() => run(q, 'edit', edit), { code: 'DISPLACES' })
+  assert.equal(view(run(q, 'edit', { ...edit, confirmDisplacement: true })).waiting[0].id, 2)
+})
+test('shift index accepts adjacent slots, checks both neighbors and rejects duplicates on restore', () => {
+  const b = batch(add(project('individual'), { code: '甲', name: '甲号' }, 'volunteers'))
+  const shift = (id, offset) => ({
+    id,
+    role: '保障',
+    area: '',
+    requires: '',
+    start: localTime(NOW + offset * 60000),
+    minutes: 60,
+    minimum: 1,
+    maximum: 2,
+    slots: [],
+  })
+  b.shifts = [shift(1, 120), shift(2, 0), shift(3, 60), shift(4, 119), shift(5, 1)]
+  const { verifyShifts, choices } = require('../core/work/shifts')
+  const result = suggest(b)
+  assert.deepEqual(
+    result.additions.map((a) => a.shift),
+    [1, 2, 3],
+  )
+  assert.equal(b.shifts[0].slots.length, 0)
+  b.shifts = result.shifts
+  assert.deepEqual(verifyShifts(b), b.shifts)
+  assert.equal(choices(b, b.shifts[3]).length, 0)
+  b.shifts[0].slots.push({ ...b.shifts[0].slots[0] })
+  throws(() => verifyShifts(b), 'SHIFT')
+})
+
+test('upper-bound schedule fills 50,000 slots once and distributes minutes fairly', () => {
+  const { verifyShifts } = require('../core/work/shifts')
+  const b = batch(project('individual'))
+  b.volunteers = Array.from({ length: 2000 }, (_, i) => ({
+    id: i + 1,
+    values: { name: '成员' + i, code: 'v' + i, skills: '培训', from: '', until: '' },
+  }))
+  b.shifts = Array.from({ length: 100 }, (_, i) => ({
+    id: i + 1,
+    role: '保障',
+    area: '',
+    requires: '培训',
+    start: localTime(NOW + i * 3600000),
+    minutes: 60,
+    minimum: 500,
+    maximum: 500,
+    slots: [],
+  }))
+  const result = suggest(b)
+  assert.equal(result.additions.length, 50000)
+  const count = Array(2000).fill(0)
+  for (const a of result.additions) count[a.person - 1]++
+  assert.ok(count.every((n) => n === 25))
+  b.shifts = result.shifts
+  assert.equal(verifyShifts(b).length, 100)
+  assert.equal(suggest(b).additions.length, 0)
+})
+test('shift attendance checks wall time, records paper evidence separately and defers approval until the shift', () => {
+  let p = add(project(), { code: 'V2', name: '小麦' }, 'volunteers')
+  const start = NOW + 9 * 86400000
+  p = run(p, 'addShift', {
+    shift: {
+      role: '讲解',
+      area: '',
+      requires: '',
+      start: localTime(start),
+      minutes: 120,
+      minimum: 1,
+      maximum: 1,
+    },
+  })
+  p = run(p, 'schedule', {})
+  const target = { shiftId: 1, person: 1 }
+  const at = (now) => ({ ...ctx, now })
+  throws(() => run(p, 'checkin', target), 'WINDOW')
+  throws(() => run(p, 'approve', { ...target, minutes: 90 }), 'ATTENDANCE')
+  throws(() => run(p, 'checkin', target, at(start - 1800001)), 'WINDOW')
+  throws(() => run(p, 'checkin', target, at(start + 7200000)), 'WINDOW')
+  const checked = run(p, 'checkin', target, at(start - 1800000))
+  throws(() => run(checked, 'approve', { ...target, minutes: 90 }, at(start - 1000)), 'WINDOW')
+  const paper = { ...target, actual: localTime(start + 60000), reason: '对照纸质签到表' }
+  throws(() => run(p, 'backfill', paper, at(start)), 'WINDOW')
+  throws(() => run(p, 'backfill', { ...paper, reason: '' }, at(start + 86400000)), 'TEXT')
+  const when = at(start + 86400000)
+  const fixed = run(p, 'backfill', paper, when)
+  const slot = fixed.batches[0].shifts[0].slots[0]
+  assert.equal(slot.checkedAt, start + 60000)
+  assert.deepEqual(slot.attendance, {
+    method: 'paper',
+    by: ctx.actor,
+    recordedAt: when.now,
+    reason: paper.reason,
+  })
+  assert.deepEqual(restore(fixed), fixed)
+  const invalid = copy(fixed)
+  invalid.batches[0].shifts[0].slots[0].attendance.recordedAt = start
+  assert.throws(() => restore(invalid))
+  throws(() => run(fixed, 'checkin', target, when), 'DUPLICATE')
+  const approved = run(fixed, 'approve', { ...target, minutes: 90 }, when)
+  assert.equal(ledger(batch(approved)).minutes, 90)
+  const corrected = run(fixed, 'correctAttendance', { ...target, reason: '错误' }, when)
+  assert.equal(batch(corrected).shifts[0].slots[0].attendance, undefined)
+})
+function linked(opening = 'dual') {
+  let p = project('family', { opening })
+  const shift = {
+    role: '助教',
+    area: '',
+    start: localTime(NOW),
+    minutes: 120,
+    requires: '合格',
+    minimum: 3,
+    maximum: 5,
+  }
+  p = run(p, 'addShift', { shift })
+  for (const name of ['甲', '乙', '丙', '丁'])
+    p = add(p, { code: 'V' + name, name, skills: '合格' }, 'volunteers')
+  return p
+}
+test('staff-linked public intake requires each minimum, two distinct confirmations and fresh approval after shortage', () => {
+  const role = (role, actor) => ({ role, actor, batchId: 1, projectId: identity.id })
+  const form = role('intake', '自主登记')
+  const submit = { type: 'submit', values: { reference: '家庭甲', adults: '1', children: '2' } }
+  const visible = (p) => scopedView(p, form, NOW).open
+  const send = (p) => scopedChange(p, form, submit, ctx).project
+  const confirm = (p, step, actor = step) =>
+    scopedChange(p, role(step, actor), { type: 'confirmOpening', batchId: 1, step }, ctx).project
+  assert.equal(visible(project()), true)
+  assert.equal(visible(project('family', { opening: 'staff' })), false)
+  throws(() => project('family', { opening: 'dual', shifts: false }), 'MODULE')
+  const zero = linked()
+  assert.equal(visible(zero), false)
+  throws(() => send(zero), 'WINDOW')
+  throws(() => run(zero, 'submit', { kind: 'demands', values: household('a') }), 'WINDOW')
+  throws(() => confirm(zero, 'leader'), 'OPENING')
+  const paper = { type: 'add', source: 'paper', kind: 'demands', batchId: 1, values: household('P') }
+  const intake = { kind: 'demands', rows: [{ values: paper.values }] }
+  const desk = role('desk', '值班甲')
+  assert.match(scopedView(zero, desk, NOW).intakeBlocked, /岗位/)
+  throws(() => scopedChange(zero, desk, paper, ctx), 'WINDOW')
+  throws(() => scopedChange(zero, desk, { ...paper, paperReason: '已有纸单' }, ctx), 'ACCESS')
+  throws(() => run(zero, 'import', intake), 'WINDOW')
+  throws(
+    () => run(zero, 'add', { ...paper, source: 'phone', confirmed: true, paperReason: '已有纸单' }),
+    'WINDOW',
+  )
+  const added = run(zero, 'import', { ...intake, paperReason: '核实之前纸质记录' })
+  assert.match(added.audit.at(-1).message, /核实之前纸质记录/)
+  assert.equal(visible(added), false)
+  assert.equal(run(added, 'import', intake), added)
+  assert.equal(view(added).units, 3)
+  const p = run(zero, 'schedule')
+  assert.equal(visible(run(linked('staff'), 'schedule')), true)
+  assert.equal(visible(p), false)
+  throws(() => confirm(p, 'publisher'), 'OPENING')
+  const led = confirm(p, 'leader')
+  throws(() => send(led), 'WINDOW')
+  throws(() => confirm(led, 'publisher', 'ＬＥＡＤＥＲ'), 'FORBIDDEN')
+  const enabled = confirm(led, 'publisher')
+  assert.equal(visible(enabled), true)
+  assert.equal(view(scopedChange(enabled, desk, paper, ctx).project).units, 3)
+  const booked = send(enabled)
+  assert.equal(view(booked).units, 3)
+  assert.deepEqual(restore(copy(booked)), booked)
+  const tampered = copy(booked)
+  batch(tampered).approvals[0].by = '不是原经手人'
+  throws(() => restore(tampered), 'OPENING')
+  const short = run(booked, 'removeShift', { shiftId: 1, person: 1 })
+  assert.equal(view(short).units, 3)
+  assert.equal(visible(short), false)
+  throws(() => send(short), 'WINDOW')
+  const ready = run(short, 'assignShift', { shiftId: 1, person: 4 })
+  assert.equal(visible(ready), false)
+  const reopened = confirm(confirm(ready, 'leader'), 'publisher')
+  assert.equal(visible(reopened), true)
+  assert.equal(view(reopened).ready[0].values.reference, '家庭甲')
+  assert.doesNotMatch(JSON.stringify(scopedView(reopened, role('leader', '岗甲'), NOW)), /家庭甲|V甲/)
+  const spare = run(reopened, 'assignShift', { shiftId: 1, person: 1 })
+  const multi = run(spare, 'addShift', {
+    shift: {
+      role: '讲解',
+      area: '',
+      start: localTime(NOW),
+      minutes: 60,
+      minimum: 1,
+      maximum: 2,
+      requires: '',
+    },
+  })
+  assert.equal(visible(multi), false)
+  throws(() => confirm(multi, 'leader'), 'OPENING')
+  assert.equal(batch(multi).approvals, undefined)
+})
+test('WeChat confirmation cannot reuse the same account after a rename and carries no account id to the portable project', () => {
+  const f = fixture()
+  const p = run(linked(), 'schedule')
+  const grant = (userId, role, actor = role) =>
+    f.send('admin', 'workspaceGrant', {
+      userId,
+      role,
+      actor,
+      batchId: 1,
+      accessVersion: f.state().workspace.accessVersion,
+    })
+  const confirm = (user, step) =>
+    f.send(user, 'workspaceAct', {
+      epoch: f.state().workspace.grants.find((g) => g.userId === user).epoch,
+      revision: f.state().workspace.project.revision,
+      operation: { type: 'confirmOpening', step },
+    })
+  f.send('admin', 'workspaceInstall', { project: p })
+  grant('member', 'leader')
+  confirm('member', 'leader')
+  grant('member', 'publisher', '代号乙')
+  throws(() => confirm('member', 'publisher'), 'FORBIDDEN')
+  grant('owner', 'publisher', '代号丙')
+  const reply = confirm('owner', 'publisher')
+  assert.equal(reply.workspace.opening.open, true)
+  assert.equal(reply.workspace.rows, undefined)
+  const portable = restore(f.state().workspace.project)
+  assert.equal(portable.batches[0].approvals.length, 2)
+  assert.doesNotMatch(JSON.stringify(portable), /userId|openingLeads/)
+})
+test('a transferable method contains no labels, packet, credentials, or roster and binds a fresh cutoff to the receiving team', () => {
+  const { method, readMethod, freshPlan } = require('../core/work/template')
+  const { starter } = require('../io/deployment')
+  const source = project('family', {
+    strategy: 'lottery',
+    opening: 'dual',
+    role: '私有岗位',
+    roster: ['私有家庭'],
+    areas: [{ name: '私有组', limit: 9 }],
+    limit: 21,
+    children: 9,
+    notice: '私有通知',
+    until: '2027-04-15 17:00',
+  })
+  const file = method(batch(source).plan)
+  assert.doesNotMatch(JSON.stringify(file), /私有|2027|team|title|name|project|roster/)
+  const seed = readMethod(file)
+  throws(() => readMethod({ ...file, settings: { ...file.settings, roster: ['a'] } }), 'INVALID')
+  throws(() => readMethod({ ...file, settings: { form: 'family' } }), 'FORMAT')
+  throws(() => freshPlan(seed, {}, NOW), 'WINDOW')
+  throws(() => freshPlan(seed, { until: '2027-01-01 09:00' }, NOW), 'WINDOW')
+  throws(() => freshPlan(seed, { until: '2027-04-21 09:00' }, NOW), 'LIST')
+  const plan = freshPlan(seed, { until: '2027-04-21 09:00', roster: ['新队甲'] }, NOW)
+  assert.deepEqual(
+    [plan.limit, plan.children, plan.opening, plan.strategy, plan.until],
+    [21, 9, 'dual', 'lottery', '2027-04-21 09:00'],
+  )
+  const f = fixture()
+  const active = create({ ...identity, name: '新批次', plan, id: 'bound_new_project' }, ctx)
+  assert.deepEqual(restore(active), active)
+  f.throws(
+    () => f.send('admin', 'workspaceInstall', { project: { ...active, teamKey: 'foreign-team' } }),
+    'DEPLOYMENT',
+  )
+  f.send('admin', 'workspaceInstall', { project: active })
+  assert.equal(f.state().workspace.project.teamKey, f.config.team.key)
+  const same = starter(source, batch(source))
+  assert.equal(same.teamKey, identity.teamKey)
+  assert.equal(same.strategy, 'lottery')
+  assert.deepEqual(same.plan.roster, [])
+  assert.equal(same.plan.role, '私有岗位')
+  const priority = readMethod(method({ ...plan, strategy: 'priority' }))
+  throws(() => freshPlan(priority, { until: plan.until }, NOW), 'LIST')
+})
+test('reimport skips existing sheet records, reports conflicts and keeps both assignments and manual corrections', () => {
+  const { compareImport } = require('../core/work/import')
+  const row = {
+    line: 2,
+    values: { code: 'F01', reference: '201', area: '一号楼', resource: '水', quantity: '100' },
+  }
+  const apply = (p, rows) => run(p, 'import', { kind: 'demands', rows })
+  const first = apply(project('materials'), [row])
+  assert.equal(view(first).units, 100)
+  assert.equal(apply(first, [row]), first)
+  const busy = run(first, 'assign', { id: 1, owner: '执行甲' })
+  assert.equal(apply(busy, [{ ...row, line: 5 }]), busy)
+  const changed = { line: 3, values: { ...row.values, code: 'Ｆ０１', quantity: '35' } }
+  const extra = { line: 4, values: { ...row.values, code: 'F02', quantity: '30' } }
+  const mix = [row, changed, extra]
+  const diff = compareImport(batch(busy), 'demands', mix)
+  assert.deepEqual([diff.unchanged, diff.conflicts.length, diff.additions.length], [1, 1, 1])
+  assert.deepEqual(diff.conflicts[0].differences.at(-1), { key: 'quantity', before: '100', after: '35' })
+  assert.equal(apply(busy, [changed]), busy)
+  const next = apply(busy, mix)
+  assert.deepEqual(batch(busy).demands[0], batch(next).demands[0])
+  assert.equal(view(next).units, 130)
+  assert.match(next.audit.at(-1).message, /跳过相同 1 条、冲突 1 条/)
+  const corrected = run(next, 'edit', {
+    kind: 'demands',
+    id: 2,
+    values: { ...extra.values, code: 'F03', quantity: '40' },
+  })
+  const restored = restore(copy(corrected))
+  assert.equal(apply(restored, mix), restored)
+  assert.equal(view(restored).units, 140)
+  const manual = add(restored, { ...row.values, code: 'F04' })
+  assert.equal(apply(manual, [{ values: { ...row.values, code: 'f04' } }]), manual)
+  const excluded = run(restored, 'exclude', { kind: 'demands', id: 2, reason: '已取消' })
+  assert.equal(apply(excluded, [extra]), excluded)
+  throws(() => apply(excluded, [{ ...row, line: -1 }]), 'INVALID')
+})
+test('repeat volunteer and service sheets do not displace scheduled people or double-count existing sessions', () => {
+  let p = run(linked(), 'schedule')
+  const load = (kind, values) => run(p, 'import', { kind, rows: [{ values }] })
+  const person = { code: 'V甲', name: '新成员' }
+  assert.equal(load('volunteers', person), p)
+  const old = {
+    code: 'old',
+    member: '甲',
+    checkin: localTime(NOW - 86400000),
+    minutes: '105',
+    reviewer: '乙',
+  }
+  p = load('hours', old)
+  assert.equal(load('hours', old), p)
+  assert.equal(load('hours', { ...old, code: 'new', minutes: '15' }), p)
+  assert.equal(ledger(batch(p)).minutes, 105)
 })

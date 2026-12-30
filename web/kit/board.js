@@ -5,7 +5,10 @@ const { localTime } = require('../../core/validate')
 const { stages } = require('../../core/service')
 const { table, names, sources, status, forms, strategies, normalize } = require('../../core/work/plan')
 const { inspect } = require('../../core/work/inspect')
+const { balance } = require('./fulfillment')
+const { quantified } = require('../../core/work/fulfillment')
 const { ledger } = require('../../core/work/shifts')
+const { registration, confirmation } = require('../../core/work/opening')
 const { roles } = require('../../core/work/access')
 const { banner } = require('./transfer')
 const { controls } = require('./rehearsal')
@@ -66,12 +69,41 @@ function metrics(batch, report) {
   </button>`,
   )}</div>`
 }
-function quick(ui) {
+function intakeBlocked(ui, b) {
+  if (ui.role === 'desk') return ui.remote.intakeBlocked || ''
+  return b.plan.opening ? registration(b, site.online ? ui.remote.asOf : Date.now()).reason : ''
+}
+function quick(ui, b) {
+  const reason = intakeBlocked(ui, b)
+  if (reason)
+    return html`<div class="stack"><small>${reason}</small>${
+      ui.role === 'admin' &&
+      html`<div class="flex wrap">
+    ${button('import', '核对已有表格', 'light', 'upload', 'demands')}
+    ${button('add', '补录纸单', 'light', 'plus', 'demands')}</div>`
+    }</div>`
   return html`<div class="flex wrap">
     ${button('import', '导入表格', 'primary', 'upload', 'demands')}
     ${button('add', '人工登记', 'light', 'plus', 'demands')}
     ${button('phone', '电话代录', 'light', 'users')}
   </div>`
+}
+function openingPanel(ui, b) {
+  if (!b.plan.opening || ui.role !== 'admin') return ''
+  const info = registration(b, site.online ? ui.remote.asOf : Date.now())
+  return block(
+    '自主登记 · ' + (info.open ? '已开放' : info.reason),
+    html`<div class="stack"><p>已排 ${info.assigned} 人次 · 最低 ${info.minimum} 人次 · 逐班缺口 ${info.missing} 人次</p>
+ ${(b.approvals || []).map((a) => html`<small>${confirmation[a.step]} · ${a.by} · ${localTime(a.at)}</small>`)}
+ ${
+   info.next &&
+   (site.online
+     ? html`<p>请在「成员与交班」邀请登记领队与转发人，两人分别使用个人登录码办理。</p>`
+     : html`<div class="flex wrap">${compact('confirmOpening', confirmation[info.next], info.next, 'check', 'primary')}
+ <small>离线按纸质记录由两位不同经手人分别确认。请先核对本页的经手人代号。</small></div>`)
+ }</div>`,
+    info.missing || !info.minimum ? line('go', '核对排班', 'shifts') : '',
+  )
 }
 function summary(ui, b, r) {
   const { plan } = b
@@ -91,10 +123,12 @@ function summary(ui, b, r) {
   ].filter(([n]) => n)
   return html`<div class="stack">
     ${metrics(b, r)}
+    ${r.split && block('分批交付 · 需求 ' + r.split.target + ' ' + form.unit, balance(r.split), line('go', '核对交接', 'tasks'))}
+    ${openingPanel(ui, b)}
     ${
       !r.lines.length &&
       html`<div class="panel box launch">
-      <div><h2>从第一条需求开始</h2><p>可以上传 Excel、粘贴表格，或直接代录。已有名单会保留。</p></div>${quick(ui)}</div>`
+      <div><h2>从第一条需求开始</h2><p>${intakeBlocked(ui, b) ? '请先核对开放条件，已有登记保留。' : '可以上传 Excel、粘贴表格，或直接代录。已有名单会保留。'}</p></div>${quick(ui, b)}</div>`
     }
     <div class="split">
       ${block('接下来要做', actions.length ? html`<div class="queue">${actions.map(([n, key, text, ico]) => html`<button data-action="go" data-value="${key}">${icon(ico, 19)}<span class="grow">${text}</span>${pill(n, key === 'issues' || key === 'followup')}${icon('right', 15)}</button>`)}</div>` : empty(r.lines.length ? '本批暂无待处理事项' : '添加记录后，这里会提示待办。', line('go', '查看需求名单', 'demands')))}
@@ -145,12 +179,21 @@ function records(ui, b, kind, r = inspect(b, kind)) {
   const rows = ui.filter === 'all' ? r.lines : r[ui.filter]
   const body = html`<div class="stack">
     ${tabs(filters, ui.filter, 'filter')}
+    ${kind === 'demands' && !frozen && ui.role === 'admin' && r.removed.some((r) => r.source === 'self') && compact('purge', '清理已排除的自主登记', 'excluded')}
     ${
       kind === 'demands' &&
       b.plan.strategy !== 'queue' &&
       html`<div class="note flex between wrap">
       ${b.order ? '本次分配顺序已固定' : strategies[b.plan.strategy] + ' · ' + b.plan.until + ' 截止（北京时间）'}
       ${!b.order && ui.role === 'admin' && compact('allocate', '统一分配', null, 'switch', 'primary')}</div>`
+    }
+    ${
+      kind === 'demands' &&
+      b.order &&
+      b.plan.strategy === 'lottery' &&
+      html`<details><summary>复核抽签顺序</summary>
+      <p>${b.draws ? '按原行号从小到大排列，从末位向前，与序列指向的位置交换（位置从 0 开始）。' : '旧版记录仅保留最终顺序。'}</p>
+      ${b.draws && html`<p>抽取位置 · ${b.draws.join('、') || '仅一条记录'}</p>`}<p>最终行号 · ${b.order.join('、')}</p></details>`
     }
     ${page(rows, ui.num, (slice) =>
       grid(
@@ -167,20 +210,30 @@ function records(ui, b, kind, r = inspect(b, kind)) {
             row.excluded || row.errors.length || row.wait
               ? html`<span class="flag">${row.excluded || row.errors.join('、') || row.wait}</span>`
               : pill('通过'),
-            row.excluded
-              ? frozen
-                ? '已固定'
-                : compact('restore', '恢复', row.id)
-              : ui.role === 'desk' && (row.task.owner || row.task.stage !== 'pending')
-                ? '已分工，请联系管理员更正'
-                : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}</div>`,
+            row.movements
+              ? '分批交接中，保留原记录'
+              : row.excluded
+                ? frozen
+                  ? '已固定'
+                  : html`<div class="flex wrap">${compact('restore', '恢复', row.id)}${ui.role === 'admin' && row.source === 'self' && line('purge', '清理', row.id, null)}</div>`
+                : ui.role === 'desk' && (row.task.owner || row.task.stage !== 'pending')
+                  ? '已分工，请联系管理员更正'
+                  : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}${!frozen && ui.role === 'admin' && row.source === 'self' && !row.task.owner && row.task.stage === 'pending' && line('purge', '清理', row.id, null)}</div>`,
           ]
         }),
         '当前分类没有记录',
       ),
     )}
     </div>`
-  return block(names[kind], body, frozen ? '仅可排除无效记录' : tableControls(kind))
+  return block(
+    names[kind],
+    body,
+    frozen
+      ? '仅可排除无效记录'
+      : kind === 'demands' && intakeBlocked(ui, b)
+        ? '暂停新增'
+        : tableControls(kind),
+  )
 }
 function limits(ui, b, r) {
   const { plan } = b
@@ -238,8 +291,16 @@ function tasks(ui, b, r) {
           html`<b>${row.values.code}</b><small>${row.area} · ${row.values.reference}</small>`,
           html`${row.resource} × ${row.units} ${row.values.method}
         <small>通知 ${row.parties.notify || '现场核实'} · 确认 ${row.parties.confirmer || '现场核实'}</small>`,
-          html`${pill(status(plan, row.task.stage), row.task.stage === 'issue')}<small>${row.task.owner || '待分工'} ${row.task.delivery?.note}</small>`,
-          html`<div class="flex wrap">${row.task.stage !== 'done' && line('assign', '分工', row.id, null)}${(ui.role === 'admin' || row.task.stage !== 'done') && compact('progress', '登记', row.id, 'edit')}</div>`,
+          html`${pill(row.split && row.task.stage !== 'done' ? '分批交付中' : status(plan, row.task.stage), row.task.stage === 'issue')}
+          ${
+            row.split
+              ? balance(row.split)
+              : html`<small>${row.task.owner || '待分工'} ${row.task.delivery?.note}</small>
+          ${quantified(plan) && row.task.stage === 'done' && html`<small>${row.task.delivery.received ? '已收 ' + row.task.delivery.received : '历史整单未核量'}</small>`}`
+          }`,
+          html`<div class="flex wrap">${!row.split && row.task.stage !== 'done' && line('assign', '分工', row.id, null)}
+          ${!row.split && (ui.role === 'admin' || row.task.stage !== 'done') && compact('progress', '登记', row.id, 'edit')}
+          ${ui.role === 'admin' && quantified(plan) && (row.split || !row.task.delivery) && compact('split', row.task.stage === 'done' ? '交接明细' : '分批办理', row.id, 'switch')}</div>`,
         ]),
         '没有符合筛选条件的有效任务',
       ),
@@ -261,7 +322,7 @@ function shifts(ui, b) {
   if (ui.sheet === 'volunteers')
     return html`<div class="stack">${toolbar}${records(ui, b, 'volunteers')}</div>`
   return html`<div class="stack">${toolbar}
-    <div class="panel box flex wrap between"><div><h2>安排班次</h2><p class="small">先登记可用人员和资质，再安排岗位。建议方案需要人工确认。</p></div>
+    <div class="panel box flex wrap between"><div><h2>安排班次</h2><p class="small">现场签到从开班前 30 分钟到计划结束前。漏签请核实后补录。</p></div>
       <div class="flex wrap">${compact('import', '导入人员', 'volunteers', 'upload')}${compact('shift', '新增班次', null, 'plus', 'primary')}${compact('suggest', '排班建议', null, 'switch')}</div></div>
     ${!b.shifts.length && empty('还没有班次。可为不同岗位、区域、时间段分别设班。', line('shift', '新增班次'))}
     ${b.shifts.map((s) =>
@@ -276,11 +337,17 @@ function shifts(ui, b) {
           const ids = s.id + '/' + p.person
           return [
             member.name + ' · ' + member.code,
-            p.checkedAt ? localTime(p.checkedAt) + ' 已签到' : '待签到',
             p.checkedAt
-              ? html`<div class="flex wrap">${p.minutes ? pill(p.minutes + ' 分钟') : b.plan.hours ? compact('approve', '核定分钟', ids, 'clock') : '仅出勤'}
+              ? html`${localTime(p.checkedAt)} 已签到${p.attendance?.method === 'paper' && html`<small>${p.attendance.by} 于 ${localTime(p.attendance.recordedAt)} 补录 · ${p.attendance.reason}</small>`}`
+              : '待签到',
+            b.volunteers[p.person - 1].source === 'activity'
+              ? p.minutes
+                ? pill(p.minutes + ' 分钟')
+                : '请在原活动办理'
+              : p.checkedAt
+                ? html`<div class="flex wrap">${p.minutes ? pill(p.minutes + ' 分钟') : b.plan.hours ? compact('approve', '核定分钟', ids, 'clock') : '仅出勤'}
             ${ui.role === 'admin' && b.volunteers[p.person - 1].source !== 'activity' && line('correctAttendance', p.minutes ? '撤回核定' : '撤回签到', ids, null)}</div>`
-              : html`<div class="flex wrap">${line('unassign', '移出', ids, null)}${compact('checkin', '登记签到', ids, 'check')}</div>`,
+                : html`<div class="flex wrap">${line('unassign', '移出', ids, null)}${compact('checkin', '登记签到', ids, 'check')}${line('backfill', '纸质补录', ids, null)}</div>`,
           ]
         }),
         '等待安排志愿者',
@@ -343,7 +410,9 @@ function history(ui, b) {
       html`<div class="stack"><p>当前项目共 ${ui.project.batches.length} 批。保存项目文件会带走规则、所有批次、明细、排班、核定记录和进度。换端前先停止原端写入。</p>
       <div class="flex wrap">${button('save', '保存项目', 'primary', 'download')}
       ${button('transfer', '迁移项目', 'light', 'switch')}
-      ${!site.online && html`${!ui.project.sample && button('starter', '导出空白工具', 'light', 'download')}${button('mode', '准备在线协作', 'light', 'users', 'web')}${button('mode', '准备独立小程序', 'light', 'code', 'wechat')}`}</div>
+      ${button('method', '给其他团队复制规则', 'light', 'copy')}
+      ${button('useMethod', '从模板增加批次', 'light', 'plus')}
+      ${!site.online && html`${!ui.project.sample && button('starter', '本队复用空白工具', 'light', 'download')}${button('mode', '准备在线协作', 'light', 'users', 'web')}${button('mode', '准备独立小程序', 'light', 'code', 'wechat')}`}</div>
       <small>明文文件只交给受权人。新环境需重新授权成员。离线经手人是手填代号，记录不构成身份认证。</small></div>`,
     )}
     ${block(
@@ -410,7 +479,7 @@ function board(ui, b) {
         <div class="grow"><h1>${b.name}</h1>
           <small data-sync role="status">${ui.exercise ? '本页角色演练 · 操作只更新虚构样例' : site.online ? '已连接团队服务器 · 自动更新中' : ui.dirty ? '本页有未导出的改动，请及时保存项目' : '仅在当前页面处理，关闭前请保存项目'}</small>
         </div>
-        <div class="flex wrap">${!b.order && ['overview', 'demands'].includes(tab) && !!r.lines.length && quick(ui)}
+        <div class="flex wrap">${!b.order && ['overview', 'demands'].includes(tab) && (!!r.lines.length || (tab === 'demands' && intakeBlocked(ui, b))) && quick(ui, b)}
           ${admin && !['resources', 'history', 'team'].includes(tab) && button('export', '导出', 'light', 'download')}
         </div>
       </div>
@@ -424,4 +493,4 @@ function board(ui, b) {
     </main>
   </div>`
 }
-module.exports = { board, menu, filtered }
+module.exports = { board, menu, filtered, intakeBlocked }

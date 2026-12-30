@@ -1,10 +1,12 @@
 const { html, button, modal, dialog } = require('../base')
 const { header } = require('./home')
+const { balance } = require('./fulfillment')
 const { intakeFields } = require('./editor')
 const { select, number, field, form, pill, block, grid, check, page } = require('./parts')
 const { localTime } = require('../../core/validate')
 const { strategies } = require('../../core/work/plan')
-const { roles, permissions, summary } = require('../../core/work/access')
+const { steps, confirmation } = require('../../core/work/opening')
+const { roles, permissions, personal, summary } = require('../../core/work/access')
 const { controls } = require('./rehearsal')
 
 function gate(ui) {
@@ -51,9 +53,19 @@ function gate(ui) {
       <div class="flex between wrap"><strong>完成 ${r.done} / ${r.ready}</strong><span>有效用量 ${r.units} ${v.unit}</span></div>
       <progress aria-label="完成进度" value="${r.done}" max="${r.ready || 1}"></progress>
       ${grid(['待核对', '候补或待分配', '已核定工时'], [[r.issues, r.waiting, r.minutes + ' 分钟']])}
+      ${r.split && html`<div><b>分批交付 · 需求 ${r.split.target} ${v.unit}</b>${balance(r.split)}</div>`}
       <small>${permissions.observer}</small></div>`,
     )}
     </main>`
+  }
+  if (steps.includes(ui.role)) {
+    const info = v.opening
+    return html`${top}<main class="frame narrow stack">${title}${status}${block(
+      '自主登记 · ' + (info.open ? '已开放' : info.reason),
+      html`<div class="stack"><p>${permissions[v.role]}</p><p>已排 ${info.assigned} 人次 · 最低 ${info.minimum} 人次 · 逐班缺口 ${info.missing} 人次</p>
+    <p>${v.from || '即日起'} 至 ${v.until || '另行通知'}（北京时间）</p>
+    ${info.next === v.role && button('confirmOpening', confirmation[v.role], 'primary', 'check', v.role)}</div>`,
+    )}</main>`
   }
   if (ui.role === 'reviewer')
     return html`${top}<main class="frame narrow stack">${title}${status}
@@ -66,10 +78,12 @@ function gate(ui) {
           slice.map((row) => [
             html`<b>${row.name}</b><small>${row.code}</small>`,
             html`${row.role}<small>${row.start}</small>`,
-            localTime(row.checkedAt),
-            row.minutes === null
-              ? button('review', '核定', 'primary mini', 'clock', row.shiftId + '/' + row.person)
-              : pill(row.minutes + ' 分钟'),
+            html`${localTime(row.checkedAt)}${row.attendance?.method === 'paper' && html`<small>${row.attendance.by} 于 ${localTime(row.attendance.recordedAt)} 补录 · ${row.attendance.reason}</small>`}`,
+            row.imported && row.minutes === null
+              ? '请在原活动办理'
+              : row.minutes === null
+                ? button('review', '核定', 'primary mini', 'clock', row.shiftId + '/' + row.person)
+                : pill(row.minutes + ' 分钟'),
           ]),
           '暂无已签到的成员',
         ),
@@ -85,10 +99,12 @@ function gate(ui) {
       slice.map((r) =>
         block(
           r.resource + ' × ' + r.units,
-          r.mine
-            ? html`<div class="stack"><div><b>${r.code} · ${r.reference}</b><p>${r.method} 通知 ${r.notify || '现场核实'} · 确认 ${r.confirmer || '现场核实'}</p>${r.note}</div>
-        ${r.stage !== 'done' && button('progress', '登记结果', 'primary', 'edit', r.id)}</div>`
-            : button('claim', '认领任务', 'soft', 'plus', r.id),
+          html`<div class="stack">
+          ${r.mine && html`<div><b>${r.code} · ${r.reference}</b><p>${r.method} 通知 ${r.notify || '现场核实'} · 确认 ${r.confirmer || '现场核实'}</p>${r.note}</div>`}
+          ${r.split && balance(r.split)}
+          ${r.split?.incoming.length > 0 && html`<b>有 ${r.split.incoming.length} 批待你核收</b>`}
+          ${!r.split && (r.mine ? r.stage !== 'done' && button('progress', '登记结果', 'primary', 'edit', r.id) : button('claim', '认领任务', 'soft', 'plus', r.id))}
+          ${r.quantified && !['done', 'issue'].includes(r.stage) && button('split', '分批办理', 'light', 'switch', r.id)}</div>`,
           pill(r.status, r.stage === 'issue'),
         ),
       ),
@@ -110,7 +126,7 @@ function gate(ui) {
       <label class="check"><input type="checkbox" required>我已核对信息，代办时已取得授权</label>
       <button class="button primary" type="submit">提交登记</button>
     </form>`
-        : html`<div class="warning">当前尚未开放或已截止。${!ui.exercise && '网页会按服务器时间检查开放状态，也可手动刷新。'}</div>`
+        : html`<div class="warning">${v.reason || '当前尚未开放或已截止'}。${!ui.exercise && '网页会按服务器时间检查开放状态，也可手动刷新。'}</div>`
     }
   </main>`
 }
@@ -145,6 +161,7 @@ function showInvitation(secret, g, member) {
 function scopeFields(ui, b, existing) {
   const available = Object.entries(roles).filter(
     ([id]) =>
+      (!steps.includes(id) || b.plan.opening === 'dual') &&
       !(existing && id === 'intake') &&
       (id !== 'reviewer' || (b.plan.hours && b.plan.shifts)) &&
       (id !== 'planner' || b.plan.shifts),
@@ -165,8 +182,11 @@ function watchRole() {
     dialog.querySelector('[name=area]').disabled = role !== 'worker'
     if (!method) return
     if (role === 'intake') method.value = 'link'
-    if (['planner', 'reviewer'].includes(role)) method.value = 'member'
-    method.disabled = ['intake', 'planner', 'reviewer'].includes(role)
+    const cap = dialog.querySelector('[name=intakeLimit]')
+    cap.disabled = role !== 'intake'
+    cap.closest('label').hidden = cap.disabled
+    if (personal.includes(role)) method.value = 'member'
+    method.disabled = role === 'intake' || personal.includes(role)
     const member = method.value === 'member'
     const days = dialog.querySelector('[name=days]')
     days.disabled = !member
@@ -183,7 +203,7 @@ function watchRole() {
 function links(ui, b, issue) {
   const rows = ui.links.map((g) => [
     html`<b>${g.actor}</b><small>${g.kind === 'invite' ? '等待领取' : g.kind === 'member' ? '个人成员 · ' + g.devices + ' 个会话' : '临时链接'}</small>`,
-    html`${roles[g.role]}<small>批次 ${g.batchId} ${g.area}</small>`,
+    html`${roles[g.role]}${g.role === 'intake' ? ' · 上限 ' + (g.intakeLimit || 500) + ' 条' : ''}<small>批次 ${g.batchId} ${g.area}</small>`,
     localTime(g.expires),
     html`<div class="flex wrap">
     ${g.kind === 'member' && html`${button('revise', '调整', 'mini light', null, g.id)}${button('resetMember', '重发', 'mini light', null, g.id)}`}
@@ -208,6 +228,7 @@ function links(ui, b, issue) {
       )}
       ${number('hours', '链接有效小时', 24, 1, 168)}
       ${number('days', '领取后有效天数', 30, 1, 365)}
+      ${number('intakeLimit', '入口累计登记上限（最多 500 条）', 500, 1, 500)}
     </div>
     <small data-method></small>
     <details><summary>接续已有代号或任务</summary>
@@ -227,6 +248,7 @@ function links(ui, b, issue) {
         hours: +f.hours,
         member,
         ...(member ? { days: +f.days } : {}),
+        ...(f.role === 'intake' ? { intakeLimit: +f.intakeLimit } : {}),
         bind: !!f.bind,
       })
       showInvitation(result.secret, f, member)

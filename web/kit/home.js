@@ -4,7 +4,7 @@ const { gunzipSync, strFromU8 } = require('fflate')
 const { download, toast, dialog } = require('../base')
 const { wechat, configure, decode, fillShell, starter } = require('../../io/deployment')
 const { ensure, RuleError } = require('../../core/validate')
-const { forms } = require('../../core/work/plan')
+const { forms, strategies } = require('../../core/work/plan')
 const modes = [
   ['try', '立即体验', '虚构样例，打开就能试', 'sprout'],
   ['local', '离线工具', '用自己的表格开始', 'download'],
@@ -112,13 +112,13 @@ function savePackage(key) {
 function starterForm(project, batch) {
   const seed = starter(project, batch)
   form(
-    '导出空白离线工具',
+    '本队复用 · 导出空白离线工具',
     html`<div class="stack">
-    <p>打开新 HTML 将直接建立一个空白项目。含原工具包、团队品牌、项目与批次名称、岗位及名额。不会保存当前工作进度。</p>
+    <p>仅限本团队使用，打开新 HTML 可建立空白项目。含原工具包、团队品牌、项目与批次名称、岗位及名额。不会保存当前工作进度。</p>
     <div class="note"><b>${seed.team} · ${seed.title}</b><br>${seed.name} · ${seed.plan.role}<br>
       ${seed.plan.areaLabel}清单 · ${seed.plan.areas.map((a) => a.name).join('、') || '不限'}<br>
       资源 · ${forms[seed.plan.form].fields.resource ? seed.plan.resources.map((r) => r.name).join('、') || '不限' : seed.plan.resource}</div>
-    <small>不含本项目的人员、名册、明细、排班和历史。通知、问答与时间窗清空，恢复按登记顺序分配。使用前请重新核对开放条件。</small>
+    <small>不含本项目的人员、名册、明细、排班和历史。通知、问答与时间窗清空。沿用${strategies[seed.strategy]}。${seed.strategy === 'queue' ? (seed.restricted ? '首次打开须重新填写本队名册。' : '请在开放前重新核对时间与名册限制。') : '首次打开须重新填写截止时间和所需名册。'}</small>
     ${check('safe', '已确认名称、清单及原工具包适合分发给接收人')}
   </div>`,
     '下载空白工具',

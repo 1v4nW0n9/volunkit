@@ -2,16 +2,18 @@
 // It never travels in handoff files and contains neither form data nor names.
 // Missing history is a reason to require a refresh, never to guess.
 const { ensure, object } = require('../validate')
+const { operations } = require('./fulfillment')
 const WINDOW = 128
 
 function effect(grant, cmd, revision) {
   const batchId = grant.role === 'admin' ? cmd.batchId : grant.batchId
   const head = { revision, batchId }
-  if (['checkin', 'approve', 'correctAttendance'].includes(cmd.type))
+  if (['checkin', 'backfill', 'approve', 'correctAttendance'].includes(cmd.type))
     return { ...head, kind: 'attendance', person: cmd.person, shiftId: cmd.shiftId }
   if (cmd.type === 'submit' || (cmd.type === 'add' && cmd.kind === 'demands'))
     return { ...head, kind: 'register' }
-  if (['assign', 'assignArea', 'claim', 'progress'].includes(cmd.type)) return { ...head, kind: 'task' }
+  if (['assign', 'assignArea', 'claim', 'progress', ...operations].includes(cmd.type))
+    return { ...head, kind: 'task' }
   return { ...head, kind: 'other' }
 }
 function independent(current, other) {
@@ -32,7 +34,7 @@ function checkRevision(project, grant, revision, cmd, history = []) {
   const target = effect(grant, cmd, project.revision + 1)
   const batch = project.batches.find((b) => b.id === target.batchId)
   if (valid && batch && !['brand', 'batch', 'configure', 'allocate'].includes(cmd.type)) {
-    if (['claim', 'progress', 'assign'].includes(cmd.type)) {
+    if (['claim', 'progress', 'assign', ...operations].includes(cmd.type)) {
       const row = batch.demands.find((r) => r.id === cmd.id)
       if (row && row.version <= revision) return
     } else {

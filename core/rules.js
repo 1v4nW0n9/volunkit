@@ -40,10 +40,12 @@ function canSee(event, user, token) {
   return hasInvite(event, token) && event.stage === 'published'
 }
 
-function eligibility(event, person, now) {
+function eligibility(event, person, at = 0) {
   if (event.ownerId === person.id) return '本场负责人不能兼任本场岗位'
   if (person.status !== 'active') return '仅限在册成员'
-  const through = Math.max(now, endTime(event))
+  // A certificate which covered the whole shift may expire before the
+  // coordinator enters a signed roster. Revoked qualifications still fail.
+  const through = Math.max(at, endTime(event))
   for (const key of event.rules.staff.requires) {
     const until = person.qualifications[key]
     if (until !== null && !(Number.isFinite(until) && until >= through)) {
@@ -54,18 +56,30 @@ function eligibility(event, person, now) {
   return ''
 }
 
-function staffing(state, event, now) {
+function staffing(state, event) {
+  if (event.shift.finalStaff) return { ...event.shift.finalStaff }
   const { minimum, maximum } = event.rules.staff
   let confirmed = 0,
-    pending = 0
+    pending = 0,
+    checked = 0,
+    arrived = 0,
+    registered = 0
+  const live = ['published', 'checkin', 'running'].includes(event.stage)
   for (const p of event.shift.participants) {
     if (p.status === 'pending') pending++
+    if (p.checkedAt) arrived++
+    if (!p.replaces && ['confirmed', 'replaced'].includes(p.status)) registered++
     if (p.status !== 'confirmed') continue
-    // Qualification changes must not rewrite a closed roster.
-    if (event.stage !== 'published' || !eligibility(event, memberOf(state, p.userId), now)) confirmed++
+    if (live && eligibility(event, memberOf(state, p.userId))) continue
+    confirmed++
+    if (p.checkedAt) checked++
   }
   return {
     confirmed,
+    checked,
+    arrived,
+    registered,
+    attendanceGap: Math.max(0, minimum - checked),
     pending,
     minimum,
     maximum,
@@ -109,7 +123,7 @@ function accepting(event, now) {
 }
 
 function status(state, event, now) {
-  const staff = staffing(state, event, now)
+  const staff = staffing(state, event)
   const audience = occupancy(event)
   const live = accepting(event, now)
   const shift = event.shift
@@ -138,7 +152,7 @@ function status(state, event, now) {
 
 function checkStaff(state, event, person, now, manual = false) {
   ensure(accepting(event, now), 'CLOSED', '本场未开放招募或已截止')
-  const reason = eligibility(event, person, now)
+  const reason = eligibility(event, person)
   ensure(!reason, 'INELIGIBLE', reason)
   ensure(!participant(event, person.id), 'DUPLICATE', '已提交过本场报名')
   ensure(
@@ -146,7 +160,7 @@ function checkStaff(state, event, person, now, manual = false) {
     'SIGNUP_FLOW',
     manual ? '当前岗位未启用指派' : '本场由负责人指派',
   )
-  ensure(!staffing(state, event, now).full, 'FULL', '岗位人数已满')
+  ensure(!staffing(state, event).full, 'FULL', '岗位人数已满')
 }
 
 function checkBooking(state, event, user, token, now) {
@@ -173,6 +187,79 @@ function allocate(event, adults, children) {
   return { adults, children }
 }
 
+function pendingResults(event) {
+  const { hours, grant } = event.rules.settlement
+  return (
+    event.stage === 'closed' &&
+    (hours === 'approved_minutes' || !!grant) &&
+    event.shift.participants.some((p) => p.checkedAt && !p.outcome)
+  )
+}
+function transferable(event) {
+  return (
+    ['pending', 'returned', 'published', 'checkin', 'running'].includes(event.stage) ||
+    pendingResults(event)
+  )
+}
+function successor(event, admin, person) {
+  return (
+    person.id !== admin.id &&
+    person.id !== event.ownerId &&
+    hasRole(person, 'owner') &&
+    !participant(event, person.id) &&
+    !event.shift.participants.some((p) => p.userId === person.id && p.checkedAt) &&
+    !booking(event, person.id)
+  )
+}
+function mayBegin(state, event, ctx) {
+  ensure(event.stage === 'checkin', 'STAGE', '请先开启现场签到，勿重复开场')
+  const staff = staffing(state, event)
+  ensure(!staff.attendanceGap, 'SHORTAGE', '还有 ' + staff.attendanceGap + ' 名合格人员需到场签到')
+  ensure(ctx.now < endTime(event), 'LATE', '已超过本场计划结束时间')
+  ensure(
+    (ctx.demo || ctx.now >= event.startsAt) && (!event.delay || ctx.now >= event.delay.until),
+    'EARLY',
+    '尚未到约定的开场时间',
+  )
+}
+function paperWindow(event, now) {
+  return ['published', 'checkin'].includes(event.stage) && now >= endTime(event)
+}
+function paperKickoff(state, event, now, actual) {
+  ensure(
+    paperWindow(event, now) && event.stage === 'checkin',
+    'STAGE',
+    '仅在计划结束后按现场记录补录开场',
+  )
+  ensure(
+    actual >= (event.delay?.until || event.startsAt) && actual < endTime(event),
+    'WINDOW',
+    '实际开场必须在约定开场与原定结束时间之间',
+  )
+  // Paper times have minute precision. A later arrival must not retroactively
+  // satisfy the minimum. The roster and qualifications are checked again.
+  const present = event.shift.participants.filter(
+    (p) =>
+      p.status === 'confirmed' &&
+      p.checkedAt &&
+      p.checkedAt < actual + 60000 &&
+      !eligibility(event, memberOf(state, p.userId)),
+  )
+  ensure(
+    present.length >= event.rules.staff.minimum,
+    'SHORTAGE',
+    '按该开场时刻核对，合格签到人数不足。请先核对纸质签到表',
+  )
+}
+function canSubstitute(event, person, now) {
+  return (
+    now < endTime(event) &&
+    !eligibility(event, person) &&
+    !event.shift.participants.some(
+      (p) => p.userId === person.id && ['pending', 'confirmed', 'replaced'].includes(p.status),
+    )
+  )
+}
 function canConfirm(event, user, step) {
   if (step === 'event_owner') return event.ownerId === user.id && hasRole(user, 'owner')
   if (step === 'publisher')
@@ -188,7 +275,7 @@ function canShare(event, user) {
 
 function mayStart(state, event, ctx) {
   ensure(event.stage === 'published', 'STAGE', '本场尚未发布或已开始')
-  ensure(!staffing(state, event, ctx.now).missing, 'SHORTAGE', '岗位人数尚未达标')
+  ensure(!staffing(state, event).missing, 'SHORTAGE', '岗位人数尚未达标')
   ensure(ctx.demo || ctx.now >= event.startsAt - 30 * 60000, 'EARLY', '距开场 30 分钟内可开启签到')
   ensure(ctx.now < endTime(event), 'LATE', '已超过本场计划结束时间')
 }
@@ -223,9 +310,16 @@ module.exports = {
   checkStaff,
   checkBooking,
   allocate,
+  successor,
+  pendingResults,
+  transferable,
   canConfirm,
   canShare,
   mayStart,
+  mayBegin,
+  paperWindow,
+  paperKickoff,
+  canSubstitute,
   endTime,
   reasonFor,
 }

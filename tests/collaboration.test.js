@@ -101,7 +101,7 @@ function setup(t, concurrent = false) {
     },
   }
 }
-test('0.4 upgrades an existing SQLite project in place and narrows a legacy desk grant at read and write', (t) => {
+test('0.4 preserves legacy projects and requires personal sign-in before desk access', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'volunkit-upgrade-'))
   const filename = path.join(root, 'project.sqlite')
   const key = random(),
@@ -123,7 +123,13 @@ test('0.4 upgrades an existing SQLite project in place and narrows a legacy desk
     service.close()
     fs.rmSync(root, { recursive: true })
   })
-  const send = (body = { op: 'view' }) => service.operate(key, body)
+  denial(() => service.operate(key, { op: 'view' }), 'AUTH')
+  denial(() => service.operate(key, apply(rev, { type: 'add' })), 'AUTH')
+  service.operate(admin, { op: 'revoke', data: { id: 1 } })
+  const invitation = service.operate(admin, invite('新登记员', 'desk', { member: true, days: 2 })).result
+    .secret
+  const desk = service.operate(invitation, { op: 'activate' }).result.session
+  const send = (body = { op: 'view' }) => service.operate(desk, body)
   const view = send().view
   assert.deepEqual(
     view.project.batches.map((b) => b.id),
@@ -394,7 +400,7 @@ test('two attendance desks and intake operators can progress concurrently withou
   const { send, owner, issue, member } = setup(t, true)
   const a = member('甲排班', 'planner').session,
     b = member('乙排班', 'planner').session
-  const desk = issue('人工岗', 'desk')
+  const desk = member('人工岗', 'desk').session
   const intake = issue('自主入口', 'intake')
   const reviewer = member('核时员', 'reviewer').session
   send(
@@ -455,7 +461,7 @@ test('handover only moves the old worker’s unfinished tasks in one area and re
   const next = member('晚班', 'worker').session
   const west = issue('西线', 'worker', { area: '西队' })
   issue('尚未加入', 'worker', { member: true, days: 2 })
-  const desk = issue('登记', 'desk')
+  const desk = member('登记', 'desk').session
   const act = (key, data) => send(key, apply(owner({ op: 'view' }).view.project.revision, data))
   for (const id of [1, 2]) act(old, { type: 'claim', id })
   act(old, { type: 'progress', id: 1, stage: 'done' })
@@ -516,4 +522,106 @@ test('two administrators cannot apply an old form to a replacement at the same r
   assert.equal(view.role, 'observer')
   assert.equal(view.batchId, 1)
   assert.equal(admin({ op: 'view' }).view.project.revision, rev)
+})
+test('two servers share committed revisions, send only changed rows to admins and fall back after a cutover', (t) => {
+  const { advance } = require('../core/work/delta')
+  const { owner, send, issue, admin, filename } = setup(t, true)
+  const key = issue('值守一组', 'worker')
+  const start = owner({ op: 'view' })
+  const base = start.view.project
+  const baseline = { id: base.id, revision: base.revision, cursor: start.cursor }
+  assert.ok(Object.isFrozen(base.batches[1].demands[0]))
+  denial(() => send(key, { op: 'view', baseline }), 'ACCESS')
+  send(key, apply(rev, { type: 'claim', id: 1 }))
+  const changed = owner({ op: 'view', baseline }).view
+  assert.ok(!changed.project)
+  assert.equal(changed.delta.audit.length, 1)
+  assert.equal(changed.delta.batches.length, 1)
+  assert.deepEqual(
+    changed.delta.batches[0].rows.map((r) => r.id),
+    [1],
+  )
+  assert.doesNotMatch(JSON.stringify(changed.delta), /机密|服务对象乙|旧工时/)
+  assert.deepEqual(advance(base, changed.delta), send(admin).view.project)
+  const add = apply(rev + 1, {
+    type: 'add',
+    batchId: 2,
+    kind: 'demands',
+    source: 'desk',
+    values: person('戊'),
+  })
+  const added = owner({ ...add, baseline })
+  assert.deepEqual(advance(base, added.view.delta), send(admin).view.project)
+  assert.equal(owner(add).result.replayed, true)
+  const batch = owner({
+    ...apply(rev + 2, { type: 'batch', name: '周三', plan: defaults('family') }),
+    baseline,
+  })
+  assert.deepEqual(advance(base, batch.view.delta), send(admin).view.project)
+  const before = send(admin)
+  const other = new DatabaseSync(filename)
+  other.exec(
+    "CREATE TRIGGER reject_receipt BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;",
+  )
+  assert.throws(
+    () => owner(apply(rev + 3, { type: 'assign', batchId: 2, id: 2, owner: '甲' })),
+    /fixture rollback/,
+  )
+  assert.deepEqual(owner({ op: 'view' }).view.project, before.view.project)
+  other.exec('DROP TRIGGER reject_receipt')
+  other.close()
+  owner({ op: 'pause', revision: rev + 3, data: { to: 'offline' } })
+  const response = owner({ op: 'view', baseline })
+  assert.deepEqual(response.view.project, before.view.project)
+  assert.ok(!response.view.delta)
+})
+test('server requires separate personal grants, rechecks staff on a stale public form and leaves previous rows in place', (t) => {
+  const { owner, send, issue, member } = setup(t, true)
+  const plan = { ...defaults('individual'), opening: 'dual' }
+  owner(apply(rev, { type: 'configure', plan, batchId: 2, name: '双人确认' }))
+  const form = issue('入口', 'intake')
+  const submit = () =>
+    send(form, apply(1, { type: 'submit', values: { reference: '新申请', area: '东队' } }))
+  const confirm = (step) => ({ type: 'confirmOpening', step, batchId: 2 })
+  assert.equal(send(form).view.open, false)
+  denial(submit, 'WINDOW')
+  denial(() => issue('临时', 'leader'), 'ACCESS')
+  denial(() => owner(apply(rev + 1, confirm('leader'))), 'ACCESS')
+  const lead = member('甲领队', 'leader').session,
+    publisher = member('乙转发', 'publisher').session
+  denial(() => send(lead, apply(rev + 1, confirm('publisher'))), 'ACCESS')
+  send(lead, apply(rev + 1, confirm('leader')))
+  denial(submit, 'WINDOW')
+  send(publisher, apply(rev + 2, confirm('publisher')))
+  assert.equal(send(form).view.open, true)
+  submit()
+  owner(apply(rev + 4, { type: 'removeShift', batchId: 2, shiftId: 1, person: 1 }))
+  assert.equal(send(form).view.open, false)
+  denial(submit, 'WINDOW')
+  assert.equal(owner({ op: 'view' }).view.project.batches[1].demands.length, 4)
+})
+test('a repeated spreadsheet does not consume an operation or refresh every session, and a mixed retry preserves the job', (t) => {
+  const { owner, send, member } = setup(t)
+  const key = member('录入员', 'desk').session
+  const input = (revision, values) =>
+    apply(revision, {
+      type: 'import',
+      batchId: 2,
+      kind: 'demands',
+      rows: values.map((values) => ({ values })),
+    })
+  const row = person('新甲')
+  const added = send(key, input(rev, [row]))
+  const noop = send(key, input(rev + 1, [row]))
+  assert.equal(noop.result.noChange, true)
+  assert.equal(noop.cursor, added.cursor)
+  assert.equal(noop.view.revision, rev + 1)
+  owner(apply(rev + 1, { type: 'assign', id: 4, owner: '专员', batchId: 2 }))
+  const mixed = input(rev + 2, [row, { ...row, reference: '其他人' }, person('新乙')])
+  assert.deepEqual(send(key, mixed).result.imported, { added: 1, unchanged: 1, conflicts: 1 })
+  assert.equal(send(key, mixed).result.replayed, true)
+  const after = owner({ op: 'view' }).view.project.batches[1].demands
+  assert.equal(after[3].task.owner, '专员')
+  assert.equal(after[3].values.reference, row.reference)
+  assert.equal(after.length, 5)
 })

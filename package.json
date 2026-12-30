@@ -17,18 +17,27 @@
     "web": "node dist/web/server.cjs",
     "test": "node --test --test-isolation=none tests/*.test.js",
     "test:ui": "playwright test",
+    "test:pilot": "node tests/pilot.js",
+    "check:backup": "node tools/check-backup.js",
+    "check:sdk": "node tools/check-cloud.cjs",
+    "contract:build": "node tools/contract/build.js",
     "check:mini": "node tools/compile.js dist/local/miniprogram",
-    "check": "npm run test && npm run build && npm run check:mini",
+    "lint": "oxlint -D correctness core server cloudfunctions/volunkit client io miniprogram modules web tools tests",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run build && npm run check:mini",
     "format": "prettier --write ."
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@resvg/resvg-js": "2.6.2",
+    "@types/node": "22.20.8",
     "axe-core": "4.14.1",
     "esbuild": "0.28.2",
     "fflate": "0.8.4",
     "miniprogram-compiler": "0.2.3",
-    "prettier": "3.10.3"
+    "oxlint": "1.100.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
   },
   "overrides": {
     "miniprogram-compiler": {

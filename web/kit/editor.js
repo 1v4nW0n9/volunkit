@@ -8,6 +8,7 @@ const {
   names,
   defaults,
   strategies,
+  openings,
   status,
   policy,
 } = require('../../core/work/plan')
@@ -71,6 +72,7 @@ function createForm(options, run) {
       ${field('areaLabel', '分组称呼', plan.areaLabel, { required: true, limit: 18 })}
     </div>
     <div class="flex wrap">${check('shifts', '启用志愿者排班', simple ? tool === 'shifts' : plan.shifts)}${check('hours', '启用工时核定', simple ? ['shifts', 'hours'].includes(tool) : plan.hours)}</div>
+    ${select('opening', '自主登记条件', Object.entries(openings), plan.opening || 'independent')}
     <small>${sample ? '沿用体验规则时将清空名册、时间窗、通知和问答，恢复按登记顺序分配。' : ''}${existing ? '新批次使用独立的规则副本。不会带入人员或需求。' : '只带入模板规则，不带入样例。首次创建时，请将团队标识与微信配置保持一致。可用小写字母、数字、短横线或下划线，以字母开头。'}</small>
   </div>`,
     existing ? '建立新批次' : '进入工作台',
@@ -80,6 +82,7 @@ function createForm(options, run) {
       const plan = policy({
         ...initial,
         areaLabel: data.areaLabel,
+        opening: data.opening,
         shifts: !!data.shifts,
         hours: !!data.hours,
       })
@@ -103,6 +106,7 @@ function createForm(options, run) {
     fields.namedItem('name').value = s.batch
     fields.form.value = plan.form
     fields.areaLabel.value = plan.areaLabel
+    fields.opening.value = plan.opening || 'independent'
     fields.shifts.checked = plan.shifts
     fields.hours.checked = plan.hours
   }
@@ -155,8 +159,10 @@ function settings(batch, run) {
     <div class="flex wrap">${check('shifts', '启用排班', p.shifts)}${check('hours', '启用工时', p.hours)}</div>
     <details open><summary>登记时间和分配方式</summary>
       <div class="fields">${date('from', '开始（北京时间）', p.from)}${date('until', '截止（北京时间）', p.until)}
+      ${select('opening', '自主登记条件', Object.entries(openings), p.opening || 'independent', 'full')}
+      <small class="full">联动时，须启用排班并设置最低人数。调整规则或班次、出现缺员后须重新确认。原登记保留。</small>
       ${select('strategy', '分配策略', Object.entries(strategies), p.strategy, 'full')}</div>
-      <small>统一时间作用于网页自主登记，负责人可核实后补录。优先名册与抽签在截止后由管理员一次性执行。抽签以每条需求为单位。</small></details>
+      <small>统一时间作用于自主登记。启用岗位联动后，人工新增也须等到开放，管理员可凭依据补录已有纸单或表格。优先名册与抽签在截止后由管理员一次性执行。抽签以每条需求为单位。</small></details>
     <details><summary>服务范围、配额与名册</summary>
       <div class="stack"><p class="small">清单留空表示不限。每行一个名称，可写“名称=上限”。清单有值时，未列入的名称会进入待核对。</p>
       ${textArea('areas', p.areaLabel + '清单', describe(p.areas), p.areaLabel + '名称=20')}
@@ -186,6 +192,7 @@ function settings(batch, run) {
           resources: catalog(f.resources || ''),
           roster: lines(f.roster),
           strategy: f.strategy,
+          opening: f.opening,
           from: f.from.replace('T', ' '),
           until: f.until.replace('T', ' '),
           notice: f.notice,
@@ -318,7 +325,12 @@ function progressForm(plan, row, submit) {
     html`<div class="stack">
     <div class="note">${row.area} · ${row.values.reference} · ${row.resource} × ${row.units}</div>
     ${select('stage', '进度', options, prior === 'pending' ? 'active' : prior === 'done' ? 'issue' : 'done')}
-    ${field('confirmedBy', '实际确认人代号（选填）', row.parties.confirmer)}
+    ${
+      kind.fields.quantity &&
+      html`${number('received', '整单实收数量', '', 1, row.units)}
+    <small>整单收齐请填写全部实收数量。部分交付请返回使用「分批办理」。有差异请登记异常。</small>`
+    }
+    ${field('confirmedBy', kind.fields.quantity ? '实际确认人代号（整单收齐必填）' : '实际确认人代号（选填）', row.parties.confirmer)}
     ${field('note', '说明（异常必填）', '', { limit: 100, placeholder: kind.reasons.join('、') })}
     ${prior === 'done' && check('correct', '已核实，需要更正原完成记录')}
     <small>完成前请与服务对象确认。反馈仅作服务记录，不会自动计入工时。</small>
@@ -331,8 +343,23 @@ function progressForm(plan, row, submit) {
         stage: data.stage,
         note: data.note,
         confirmedBy: data.confirmedBy,
+        ...(kind.fields.quantity && data.stage === 'done' ? { received: +data.received } : {}),
         ...(row.task ? { correct: !!data.correct } : {}),
       }),
   )
+  if (kind.fields.quantity) {
+    const fields = dialog.querySelector('form').elements
+    fields.stage.onchange = () => {
+      const done = fields.stage.value === 'done'
+      for (const [name, show] of [
+        ['received', done],
+        ['note', !done],
+      ]) {
+        fields[name].disabled = !show
+        fields[name].closest('label').hidden = !show
+      }
+    }
+    fields.stage.onchange()
+  }
 }
 module.exports = { showBrand, createForm, settings, intakeFields, editForm, shiftForm, progressForm }

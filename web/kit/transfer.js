@@ -10,7 +10,7 @@ const newId = () =>
 
 async function digest(payload) {
   ensure(crypto.subtle, 'CRYPTO', '请在本机文件、localhost 或 HTTPS 下使用带校验的迁移文件')
-  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  const bytes = new TextEncoder().encode(travel.signingText(payload))
   const result = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(result), (b) => b.toString(16).padStart(2, '0')).join('')
 }
@@ -28,7 +28,9 @@ async function packet(ui, pending) {
 }
 async function examine(raw, ui, request) {
   const payload = travel.unpack(raw)
-  travel.verify(payload, raw.sha256, await digest(payload))
+  let computed = await digest(raw)
+  if (!raw.encoding && raw.sha256 !== computed) computed = await digest(payload)
+  travel.verify(payload, raw.sha256, computed)
   const last = payload.history.at(-1)
   if (!site.online && !ui.travel?.pending && last.from === 'offline' && last.to !== mode) {
     // Re-open the exact file that left this offline device as a paused source.
@@ -66,6 +68,22 @@ function report(p, before) {
         ]
       }),
     )}
+    ${
+      totals.split &&
+      html`<h3>分批交付核对</h3>
+    ${grid(
+      ['批次', '需求', '承诺', '待认领', '待发', '在途', '实收', '尚未实收'],
+      batches
+        .filter((b) => b.split)
+        .map((b) => [
+          b.name,
+          ...['target', 'pledged', 'unclaimed', 'unshipped', 'inTransit', 'received', 'unreceived'].map(
+            (k) => value(b.split[k], prior?.batches[b.id - 1]?.split?.[k]),
+          ),
+        ]),
+    )}
+    <small>仅统计有分批记录的需求，整单另计。</small>`
+    }
     <small>原始需求 ${totals.total} 条 · 已排除 ${totals.excluded} 条 · 已分工 ${totals.assigned} 条 · 志愿者记录 ${totals.volunteers} 条 · ${totals.shifts} 个班次 · 已签到 ${totals.checkins} 人次 · 已核定 ${totals.minutes} 分钟</small>
   </div>`
 }

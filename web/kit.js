@@ -1,17 +1,20 @@
 const { html, site, app, dialog, toast, download, clipboard } = require('./base')
-const { field, number, select, form, grid, failure, check } = require('./kit/parts')
+const { field, number, date, select, form, grid, failure, check } = require('./kit/parts')
 const { home, help, savePackage, deployForm, starterForm } = require('./kit/home')
+const { shareMethod, complete, bindMethod, importMethod } = require('./kit/template')
+const { FORMAT: METHOD } = require('../core/work/template')
 const { starter } = require('../io/deployment')
-const { board, menu, filtered } = require('./kit/board')
+const { board, menu, filtered, intakeBlocked } = require('./kit/board')
 const { showBrand, createForm, settings, editForm, shiftForm, progressForm } = require('./kit/editor')
 const { importForm, exportForm, print } = require('./kit/files')
 const online = require('./kit/online')
+const { movementForm } = require('./kit/fulfillment')
 const { handover } = require('./kit/team')
 const { ensure, RuleError } = require('../core/validate')
 const { label } = require('../core/service')
-const { LIMIT, FORMAT: TRANSFER } = require('../core/work/transfer')
+const { LIMIT, MAX_HOPS, FORMAT: TRANSFER } = require('../core/work/transfer')
 const migration = require('./kit/transfer')
-const { create, change, batchOf } = require('../core/work/project')
+const { create, change, batchOf, identity } = require('../core/work/project')
 const { inspect } = require('../core/work/inspect')
 const { restore, migrate, LEGACY } = require('../core/work/portable')
 const { suggest, choices } = require('../core/work/shifts')
@@ -131,10 +134,58 @@ function confirm(title, description, submit, handler) {
   form(title, html`<div class="stack">${description}</div>`, submit, handler)
 }
 function preview(cmd) {
-  return batchOf(change(ui.project, { batchId: ui.batchId, ...cmd }, ctx()), ui.batchId)
+  // This throwaway preview still has to classify identical and conflicting
+  // rows. Committing new rows requires the administrator's own evidence.
+  const paper =
+    cmd.type === 'import' && cmd.kind === 'demands' && ui.role === 'admin' && current().plan.opening
+  const trial = paper ? { ...cmd, paperReason: '本机预览' } : cmd
+  return batchOf(change(ui.project, { batchId: ui.batchId, ...trial }, ctx()), ui.batchId)
 }
 async function mutate(cmd) {
   ensure(!ui.travel?.pending, 'FROZEN', '项目已暂停写入')
+  if (cmd.kind === 'demands' && ['add', 'import'].includes(cmd.type) && !cmd.paperReason) {
+    const reason = intakeBlocked(ui, current())
+    if (reason) {
+      ensure(
+        ui.role === 'admin' && (cmd.type === 'import' || cmd.source === 'paper'),
+        'WINDOW',
+        reason + '。仅管理员可补录已有纸单或表格',
+      )
+      const { revision, id: projectId } = ui.project,
+        batchId = ui.batchId
+      return confirm(
+        '核对原登记依据',
+        html`<p>${reason}。仅可补录已受理的记录，补录会占用名额。此次操作不会开放新登记。</p>
+        ${field('paperReason', '补录原因与依据', '', { limit: 80, required: true, placeholder: '例如 现场已受理的纸单' })}`,
+        '确认补录',
+        (data) => {
+          ensure(
+            ui.project?.id === projectId && ui.project.revision === revision && ui.batchId === batchId,
+            'STALE',
+            '名单已变化，请重新核对',
+          )
+          return mutate({ ...cmd, paperReason: label(data.paperReason, '补录原因与依据', 80) })
+        },
+      )
+    }
+  }
+  if (cmd.kind === 'demands' && ['edit', 'restore'].includes(cmd.type) && !cmd.confirmDisplacement) {
+    try {
+      preview(cmd)
+    } catch (error) {
+      if (error.code !== 'DISPLACES') throw error
+      const version = ui.project.revision,
+        batchId = ui.batchId
+      return confirm('确认候补变化', html`<p>${error.message}</p>`, '确认调整', () => {
+        ensure(
+          version === ui.project.revision && batchId === ui.batchId,
+          'STALE',
+          '名单已变化，请重新核对',
+        )
+        return mutate({ ...cmd, confirmDisplacement: true })
+      })
+    }
+  }
   const op = ui.project ? { ...cmd, batchId: ui.batchId } : cmd
   if (ui.exercise) exercise.write(op)
   else if (site.online) {
@@ -174,6 +225,7 @@ async function mutate(cmd) {
 function save() {
   ensure(ui.role === 'admin', 'ACCESS', '只有管理员可以保存项目')
   const p = ui.project
+  const full = !site.online && ui.travel?.trail?.length >= MAX_HOPS
   confirm(
     '保存项目文件',
     html`<b>${p.title} · 第 ${p.revision} 版</b><p>包含 ${p.batches.length} 个批次的完整明细、排班、进度及历史。文件未加密，请存入受控目录，勿在群内发送。</p>
@@ -182,13 +234,15 @@ function save() {
         ? html`<div class="warning">这是虚构样例，不能作为正式项目迁入线上。</div>`
         : site.online
           ? html`<div class="note">这是独立备份。切换工作端并保留回迁路径，请使用「迁移项目」。</div>`
-          : ui.travel?.trail?.length
-            ? html`<div class="note">本次保存将保留离线交接路径。切换到网页或微信时请使用「迁移项目」。</div>`
-            : ''
+          : full
+            ? html`<div class="warning">已达 ${MAX_HOPS} 次交接上限。本次只保存普通备份，含项目明细和操作记录，不再包含交接路径。可在空实例恢复，无法接回已暂停的来源端。</div>`
+            : ui.travel?.trail?.length
+              ? html`<div class="note">本次保存将保留离线交接路径。切换到网页或微信时请使用「迁移项目」。</div>`
+              : ''
     }`,
-    '下载交接文件',
+    full ? '下载普通备份' : '下载交接文件',
     async () => {
-      const file = !site.online && ui.travel?.trail?.length ? await migration.backup(ui) : p
+      const file = !full && !site.online && ui.travel?.trail?.length ? await migration.backup(ui) : p
       download(
         'VolunKit-' + (p.sample ? '样例' : '项目') + '-v' + p.revision + '-' + Date.now() + '.json',
         JSON.stringify(file),
@@ -222,10 +276,10 @@ function replace(action) {
 }
 function fileOpen() {
   form(
-    '打开项目交接文件',
+    '打开项目或协作模板',
     html`<div class="stack">
     <label class="field">选择 JSON 文件<input type="file" name="project" accept=".json" required></label>
-    <p class="small">支持带校验的迁移文件、项目备份和旧版试算台交接。请仅打开可信文件，Excel 名单从项目内导入。</p>
+    <p class="small">支持协作模板、带校验的迁移文件、项目备份和旧版试算台交接。请仅打开可信文件，Excel 名单从项目内导入。</p>
   </div>`,
     '检查文件',
     async (data, target) => {
@@ -240,6 +294,12 @@ function fileOpen() {
       const moving = raw?.format === TRANSFER
       const returning = !!ui.travel?.pending
       ensure(!returning || moving, 'BRANCH', '请使用由接收端迁回的文件，普通备份无法接回')
+      if (raw?.format === METHOD) {
+        if (!dialog.open || !target.isConnected) return
+        return bindMethod(raw, (input) =>
+          install(create({ ...input, id: id() }, ctx()), 'overview', true),
+        )
+      }
       const next = moving ? await migration.examine(raw, ui, request) : null
       const p = next
         ? next.project
@@ -339,6 +399,16 @@ function staffing(action, value) {
       (f) => mutate({ type: action, ...target, reason: f.reason }),
     )
   }
+  if (action === 'backfill')
+    return form(
+      '补录 ' + who + ' 的签到',
+      html`<div class="stack"><p>${shift.start} · ${shift.role}。请对照纸质签到表，实际到场须在开班前 30 分钟至计划结束前。录入时间另外保存。</p>
+    ${date('actual', '实际到场时间（北京时间）', shift.start)}
+    ${field('reason', '补录原因与依据', '', { limit: 80, required: true })}</div>`,
+      '确认补录',
+      (f) =>
+        mutate({ type: 'backfill', ...target, actual: f.actual.replace('T', ' '), reason: f.reason }),
+    )
   if (action === 'approve') {
     return form(
       '核定 ' + who + ' 的工时',
@@ -383,6 +453,8 @@ const actions = {
   wechat: () => deployForm(ui.project && !ui.project.sample ? ui.project : null),
   open: () => replace(fileOpen),
   save,
+  method: () => shareMethod(current()),
+  useMethod: () => importMethod(ui.project, (data) => mutate({ type: 'batch', ...data })),
   starter: () => starterForm(ui.project, current()),
   try: (key) =>
     replace(() =>
@@ -445,7 +517,14 @@ const actions = {
     ui.num = Number(key)
     render(true)
   },
-  add: (key) => editForm(current(), key, null, 'desk', mutate),
+  add: (key) =>
+    editForm(
+      current(),
+      key,
+      null,
+      key === 'demands' && intakeBlocked(ui, current()) ? 'paper' : 'desk',
+      mutate,
+    ),
   phone: () => editForm(current(), 'demands', null, 'phone', mutate),
   edit: (key) => editForm(current(), kind(), selected(key), 'desk', mutate),
   exclude: (key) =>
@@ -456,7 +535,32 @@ const actions = {
       '确认排除',
       (f) => mutate({ type: 'exclude', kind: kind(), id: +key, reason: f.reason }),
     ),
+  purge: (key) => {
+    const ids = current()
+      .demands.filter(
+        (row) =>
+          row.source === 'self' &&
+          !row.task.owner &&
+          row.task.stage === 'pending' &&
+          (key === 'excluded' ? row.excluded : row.id === Number(key)),
+      )
+      .map((row) => row.id)
+    return confirm(
+      '永久清理自主登记',
+      html`<p>将从本批清理 ${ids.length} 条未分工的自主登记，删除内容与原始值，保留行号和清理记录。无法恢复，已分发的文件和备份不会改变。入口总量不会重置。</p>`,
+      '确认清理',
+      () => mutate({ type: 'purge', ids }),
+    )
+  },
   restore: (key) => mutate({ type: 'restore', kind: kind(), id: +key }),
+  confirmOpening: (step) =>
+    confirm(
+      step === 'leader' ? '领队确认排班' : '转发人启用登记',
+      html`<p>请核对班次、人员与时间。将以 ${ui.actor} 记录此次确认。开放时间仍受登记窗口限制。</p>`,
+      '确认办理',
+      () =>
+        mutate({ type: 'confirmOpening', step, batchId: ui.project ? ui.batchId : ui.remote.batchId }),
+    ),
   allocate: () =>
     confirm(
       '统一分配',
@@ -475,6 +579,14 @@ const actions = {
     ),
   printTotals: () => print(ui.project, current(), inspect(current()).ready, true),
   progress: taskProgress,
+  split: (key) =>
+    movementForm(
+      ui.project
+        ? inspect(current()).ready.find((r) => r.id === +key)
+        : ui.remote.rows.find((r) => r.id === +key),
+      ui,
+      mutate,
+    ),
   assign: (key) =>
     form('分配任务', field('owner', '负责人代号（清空可解除）', selected(key).task.owner), '确认', (f) =>
       mutate({ type: 'assign', id: +key, owner: f.owner }),
@@ -483,7 +595,7 @@ const actions = {
     form(
       '分工 · ' + area,
       html`<div class="stack">
-    <p>覆盖本组全部未完成任务的负责人，包括当前筛选未显示的任务。线上协作时，请使用执行人入口对应的代号。</p>
+    <p>覆盖本组全部未完成的整单任务，包括当前筛选未显示的任务。分批交接另行办理。线上协作时，请使用执行人入口对应的代号。</p>
     ${field('owner', '负责人代号（清空可解除）')}</div>`,
       '确认整组分工',
       (f) => mutate({ type: 'assignArea', area, owner: f.owner }),
@@ -580,7 +692,7 @@ const actions = {
   logout,
   claim: (key) => mutate({ type: 'claim', id: +key }),
 }
-for (const action of ['staff', 'checkin', 'unassign', 'approve', 'correctAttendance'])
+for (const action of ['staff', 'checkin', 'backfill', 'unassign', 'approve', 'correctAttendance'])
   actions[action] = (key) => staffing(action, key)
 document.addEventListener('click', async (e) => {
   const btn = e.target.closest('button[data-action]')
@@ -646,6 +758,13 @@ window.addEventListener('afterprint', () => printing.replaceChildren())
 dialog.addEventListener('close', () => {
   if (!dialog.open) dialog.innerHTML = ''
 })
-if (!site.online && site.starter) openProject(create({ ...site.starter, id: id() }, ctx()))
-else render()
+if (!site.online && site.starter) {
+  const seed = site.starter
+  if (seed.restricted || (seed.strategy && seed.strategy !== 'queue')) {
+    render()
+    complete(seed, identity(seed), (input) =>
+      openProject(create({ ...input, id: id() }, ctx()), 'overview', 1, true),
+    )
+  } else openProject(create({ ...seed, id: id() }, ctx()))
+} else render()
 if (site.online) start().catch(failure)

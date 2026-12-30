@@ -2,7 +2,7 @@
   <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
   <block wx:elif="{{view.me.admin}}">
     <view class="panel" wx:if="{{!selected}}">
-      <view class="title">团队成员 · {{view.members.length}}</view>
+      <view class="title">团队成员 · {{view.paging.members.total}}</view>
       <view class="sub gap">线下核实身份与资质后再授权。管理权限由云端单独维护。</view>
       <view wx:for="{{view.members}}" wx:key="id" class="line">
         <view class="grow">
@@ -11,6 +11,11 @@
           <view class="tiny">账号 {{item.id}}</view>
         </view>
         <button wx:if="{{item.id!==view.me.id}}" class="soft small" data-id="{{item.id}}" bindtap="select">{{item.status==='applying'?'审核':'管理'}}</button>
+      </view>
+      <view class="between gap" wx:if="{{view.paging.members.pages>1}}">
+        <button class="soft small" data-list="members" data-page="{{view.paging.members.page-1}}" disabled="{{busy || view.paging.members.page===0}}" bindtap="turnPage">上一页</button>
+        <text class="sub">{{view.paging.members.page+1}} / {{view.paging.members.pages}} · 共 {{view.paging.members.total}} 条</text>
+        <button class="soft small" data-list="members" data-page="{{view.paging.members.page+1}}" disabled="{{busy || view.paging.members.page+1>=view.paging.members.pages}}" bindtap="turnPage">下一页</button>
       </view>
     </view>
     <block wx:else>

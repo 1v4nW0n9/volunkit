@@ -1,0 +1,56 @@
+name: VolunKit checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install locked dependencies without lifecycle scripts
+        run: |
+          npm ci --ignore-scripts --no-audit
+          npm ci --prefix cloudfunctions/volunkit --omit=dev --ignore-scripts --no-audit
+          npm ci --prefix labs/reuse/probes --ignore-scripts --no-audit
+      - run: npm run check:sdk
+      - run: npm run contract:build
+      - run: npm test --prefix labs/reuse/probes
+      - name: Check public launcher, rules and WeChat pages
+        run: |
+          npm run check
+          npm run test:pilot
+          npm run kit
+          git diff --exit-code --stat -- start/VolunKit.html
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:ui
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ['.', 'cloudfunctions/volunkit', 'labs/reuse/probes']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm audit --audit-level=low
+        working-directory: ${{ matrix.directory }}

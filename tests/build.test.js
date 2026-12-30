@@ -177,6 +177,12 @@ test('compiled WeChat templates and page handlers complete the role handoff and 
   await p.tap('checkin')
   assert.match(p.render().text, /已完成现场签到/)
   await p.choose('owner')
+  for (const id of ['a', 'b']) {
+    mini.answers.push(require('../core/validate').localTime(Date.now()), '现场签到表')
+    await p.tap('backfill', { id })
+  }
+  assert.ok(p.page.data.event.can.begin)
+  await p.tap('action', { action: 'begin' })
   mini.answers.push('90')
   await p.tap('participant', { action: 'settle', id: 'member' })
   await home.choose('member')
@@ -239,7 +245,7 @@ test('native cloud build carries an invitation but never sends an identity or gr
   assert.doesNotMatch(home.render().text, /切换|本机演示|活动招募|管理权限/)
   const p = await mini.open('event', { id: 'missing', token: 'fake-token' })
   assert.match(p.render().text, /本场活动不可见/)
-  assert.deepEqual(sent, { type: 'view', token: 'fake-token' })
+  assert.deepEqual(sent, { type: 'view', token: 'fake-token', screen: { kind: 'event', id: 'missing' } })
   assert.equal(mini.app.api.select, undefined)
 })
 
@@ -338,11 +344,23 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   let actor = 'visitor',
     data = null,
     now = Date.parse('2027-04-04T06:00:00+08:00')
+  const temporary = new Map()
   const db = {
     collection(name) {
       assert.equal(name, 'volunkit')
       return {
+        where: (match) => ({
+          remove: async () => {
+            for (const [id, d] of temporary)
+              if (Object.entries(match).every(([k, v]) => d[k] === v)) temporary.delete(id)
+          },
+        }),
         doc(id) {
+          if (id.startsWith('temp_'))
+            return {
+              get: async () => ({ data: copy(temporary.get(id) || null) }),
+              set: async (input) => temporary.set(id, copy(input.data)),
+            }
           assert.equal(id, 'deployment')
           return {
             get: async () => ({ data: copy(data) }),
@@ -446,6 +464,7 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   assert.equal(checked.ok, true)
   assert.equal(checked.view.totalMinutes, 0)
   now += 90 * 60000
+  assert.ok((await call('host', 'begin', { eventId })).ok)
   assert.equal(
     (await call('host', 'settle', { eventId, userId: checked.view.me.id, minutes: 90 })).ok,
     true,
@@ -484,11 +503,35 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   assert.equal(backup.project.batches[0].demands[0].task.delivery.by, '午班甲')
   assert.equal(data.state.records.length, 1)
   assert.equal((await call('helper', 'view')).view.totalMinutes, 90)
-  await call('operator', 'workspaceGrant', { userId: checked.view.me.id, area: '' })
+  await call('operator', 'workspaceRevoke', {
+    userId: checked.view.me.id,
+    accessVersion: adminPage.page.data.workspace.accessVersion,
+  })
   assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
 
   actor = 'operator'
   await adminPage.tap('refresh')
+  const replacement = adminPage.page.data.workspace.members.find((m) => m.id !== checked.view.me.id)
+  const target = adminPage.page.data.workspace.members.indexOf(replacement)
+  await adminPage.tap('pickMember', {}, { value: String(target) })
+  await adminPage.tap('pickArea', {}, { value: '0' })
+  mini.answers.push('午班甲')
+  mini.confirmations.push(true, false)
+  await adminPage.tap('grant')
+  assert.equal(mini.dialogs.at(-1), '接续已有代号')
+  assert.match(mini.prompts.at(-1), /1 条/)
+  assert.equal(
+    data.state.workspace.grants.some((g) => g.userId === replacement.id),
+    false,
+  )
+  mini.answers.push('午班甲')
+  await adminPage.tap('grant')
+  assert.ok(data.state.workspace.grants.some((g) => g.userId === replacement.id && g.enabled))
+  await adminPage.tap('revoke', { id: replacement.id })
+  assert.equal(
+    data.state.workspace.grants.some((g) => g.userId === replacement.id && g.enabled),
+    false,
+  )
   await adminPage.tap('showJobs')
   assert.match(adminPage.render().text, /没有待交班的任务/)
   await adminPage.tap('pickMember', {}, { value: String(index) })
@@ -518,10 +561,14 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   })
   const file = travel.seal(travel.outgoing(payload.project, payload.history, back), sha256)
   await adminPage.page.install(file)
+  assert.ok(adminPage.page.pendingFile.ticket.digest)
+  assert.equal(adminPage.page.pendingFile.project, undefined)
+  assert.equal(temporary.size, 1)
   assert.match(adminPage.render().text, /原项目第/)
   assert.match(adminPage.render().text, /文件校验通过/)
   assert.match(adminPage.render().text, /offline-boundary-0001/)
   await adminPage.tap('receive')
+  assert.equal(temporary.size, 0)
   assert.match(adminPage.render().text, /撤回迁入/)
   assert.deepEqual(copy(adminPage.page.data.workspace.grants), [])
   await adminPage.tap('undo')
@@ -529,4 +576,234 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   await adminPage.tap('resume')
   assert.doesNotMatch(adminPage.render().text, /已暂停写入/)
   assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
+})
+test('mini program backs off only on BUSY or transport errors and reuses the mutation ID', async () => {
+  const sent = []
+  let ready = false
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init() {},
+    async callFunction({ data }) {
+      sent.push(copy(data))
+      return { result: ready && sent.length === 2 ? { ok: true } : { ok: false, code: 'BUSY' } }
+    },
+  })
+  assert.equal((await mini.app.api.call({ type: 'read' })).code, 'BUSY')
+  assert.equal(sent.length, 3)
+  assert.equal(new Set(sent.map((x) => x.requestId)).size, 1)
+  sent.length = 0
+  ready = true
+  assert.equal((await mini.app.api.call({ type: 'read' })).ok, true)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].requestId, sent[1].requestId)
+})
+test('native administrator can transfer to another qualified owner and archive without losing detail access', async () => {
+  const mini = miniRuntime(path.join(local, 'miniprogram'))
+  const home = await mini.open('home')
+  const id = home.page.data.events[0].id
+  await home.choose('admin')
+  const people = await mini.open('members')
+  people.tap('select', { id: 'newcomer' })
+  people.tap('toggle', { group: 'roles', index: 0 })
+  await people.tap('update', { status: 'active' })
+  const screen = await mini.open('event', { id })
+  assert.match(screen.render().text, /选择接任负责人/)
+  mini.answers.push('移交值班')
+  await screen.tap('takeover', {}, { value: '0' })
+  assert.match(screen.render().text, /最近移交.*应急接管.*经办人.*移交值班/)
+  await screen.choose('newcomer')
+  assert.ok(screen.page.data.event.own)
+  mini.answers.push('天气原因')
+  await screen.tap('cancel')
+  await home.tap('refresh')
+  assert.ok(!home.page.data.view.events.some((e) => e.id === id))
+  await home.tap('filterList', { key: 'archive' })
+  assert.equal(home.page.data.events[0].id, id)
+  assert.match(home.render().text, /已取消/)
+})
+test('compiled WeChat project page records a shipment and reveals the receipt button only to its recipient', async () => {
+  const { defaults } = require('../core/work/plan')
+  const { create, change } = require('../core/work/project')
+  const mini = miniRuntime(path.join(local, 'miniprogram'))
+  const { api } = mini.app
+  const team = mini.app.site.config.team
+  const who = { now: Date.now(), actor: '协调员' }
+  const p = create(
+    {
+      id: 'mini_parcel',
+      teamKey: team.key,
+      team: team.brand.team,
+      color: team.theme.primary,
+      title: '交接',
+      name: '资源',
+      plan: defaults('resources'),
+    },
+    who,
+  )
+  const project = change(
+    p,
+    {
+      type: 'add',
+      batchId: 1,
+      source: 'desk',
+      kind: 'demands',
+      values: { code: 'R01', reference: '需求代号甲', resource: '水', area: '一组', quantity: '100' },
+    },
+    who,
+  )
+  api.select('admin')
+  let w = (await api.call({ type: 'workspaceInstall', project })).workspace
+  for (const [userId, actor] of [
+    ['member', '甲'],
+    ['owner', '乙'],
+  ]) {
+    w = (
+      await api.call({
+        type: 'workspaceGrant',
+        role: 'worker',
+        batchId: 1,
+        actor,
+        userId,
+        area: '一组',
+        accessVersion: w.accessVersion,
+      })
+    ).workspace
+  }
+  api.select('member')
+  const sender = await mini.open('project')
+  assert.match(sender.render().text, /分批承诺/)
+  mini.answers.push('60')
+  await sender.tap('movement', { type: 'pledge', id: 1 })
+  assert.match(sender.render().text, /本人待发 60/)
+  mini.answers.push('乙', '40')
+  await sender.tap('movement', { type: 'ship', id: 1 })
+  assert.match(sender.render().text, /在途 40/)
+  assert.doesNotMatch(sender.render().text, /核收 #/)
+  api.select('owner')
+  const receiver = await mini.open('project')
+  assert.match(receiver.render().text, /核收 #4/)
+  assert.doesNotMatch(receiver.render().text, /需求代号甲/)
+  mini.answers.push('35')
+  await receiver.tap('movement', { type: 'receive', id: 1, shipment: 4 })
+  assert.match(receiver.render().text, /在途 5 · 已收 35/)
+})
+test('compiled WeChat home lets an administrator file and inspect a cancelled activity without showing it after a role switch', async () => {
+  const mini = miniRuntime(path.join(local, 'miniprogram'))
+  const home = await mini.open('home')
+  const id = home.page.data.view.events[0].id
+  const page = await mini.open('event', { id })
+  await page.choose('owner')
+  mini.answers.push('天气突变')
+  await page.tap('cancel')
+  await home.choose('admin')
+  await home.tap('tab', { key: 'profile' })
+  assert.match(home.render().text, /活动归档与恢复/)
+  await home.tap('archiveList', { mode: 'recent' })
+  assert.match(home.render().text, /只读归档/)
+  await home.tap('archiveAction', { action: 'save', index: 0 })
+  assert.match(home.render().text, /只读查阅/)
+  assert.equal(home.page.data.view.historyCount, 0)
+  await home.tap('archiveAction', { action: 'view', index: 0 })
+  assert.match(home.render().text, /导出活动交接快照/)
+  await home.choose('member')
+  assert.equal(home.page.data.catalog, null)
+  assert.equal(home.page.data.archive, null)
+  assert.doesNotMatch(home.render().text, /只读查阅|导出活动交接快照|活动归档与恢复/)
+  await home.choose('admin')
+  await home.tap('archiveList', { mode: 'stored' })
+  mini.answers.push('核对原始名单')
+  await home.tap('archiveAction', { action: 'restore', index: 0 })
+  assert.equal(home.page.data.view.historyCount, 1)
+  assert.match(home.render().text, /只读归档/)
+})
+test('compiled WeChat owner can reconcile a paper-only event using the same clock and records as the cloud handler', async () => {
+  const { team, prepare, helpers } = require('./pilot')
+  const { who } = require('./cloud-simulator')
+  const { localTime } = require('../core/validate')
+  const c = await team()
+  const id = await prepare(c)
+  const start = localTime(c.now() + 3600000)
+  c.tick(26)
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init() {},
+    callFunction: async ({ data }) => ({ result: await c.send('leader', data.type, copy(data)) }),
+  })
+  const p = await mini.open('event', { id })
+  assert.match(p.render().text, /事后核对纸质签到表/)
+  mini.answers.push('现场记录')
+  await p.tap('paper', { action: 'openPaper' })
+  for (const user of helpers) {
+    mini.answers.push(start, '签到表')
+    await p.tap('backfill', { id: who(user) })
+  }
+  assert.match(p.render().text, /补录实际开场/)
+  mini.answers.push(start, '活动现场记录')
+  await p.tap('paper', { action: 'beginPaper' })
+  assert.match(p.render().text, /事后核对/)
+  assert.doesNotMatch(p.render().text, /刷新签到码/)
+  assert.equal(p.page.data.event.began, start)
+  await p.tap('action', { action: 'close' })
+  assert.equal(p.page.data.event.stage, 'closed')
+})
+test('compiled mini program pages show independent event, directory, inbox and service result pages with full counts', async () => {
+  const { fixture } = require('./fixture')
+  const f = fixture()
+  f.open()
+  f.act('owner', 'start')
+  f.kickoff()
+  f.act('owner', 'settle', { userId: 'member', minutes: 90 })
+  const state = f.state()
+  const activity = state.events.find((e) => e.id === f.family)
+  const rows = Array.from({ length: 24 }, (_, i) => i)
+  const member = state.members.find((m) => m.id === 'member')
+  const record = state.records[0]
+  state.events = rows.map((i) => ({ ...copy(activity), id: 'event' + i, title: '第' + i + '场' }))
+  state.members = rows.map((i) => ({
+    ...copy(member),
+    id: i ? 'm' + i : 'member',
+    name: '第' + i + '人',
+  }))
+  state.records = rows.map((i) => ({ ...record, title: '服务' + i, number: 'N' + i }))
+  state.messages = rows.map((i) => ({
+    id: 'msg' + i,
+    to: 'member',
+    eventId: 'event' + i,
+    at: f.now(),
+    title: '通知' + i,
+    body: '模拟',
+    read: false,
+  }))
+  let admin = false
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init: () => {},
+    callFunction: async ({ data }) => {
+      const ctx = { config: f.config, actorId: 'member', admin, now: f.now() }
+      const result = request(state, ctx, data)
+      return { result: result.reply }
+    },
+  })
+  const home = await mini.open('home')
+  assert.match(home.render().text, /第0场.*1 \/ 2 · 共 24 条/)
+  await home.tap('turnPage', { list: 'events', page: 1 })
+  assert.match(home.render().text, /第20场.*2 \/ 2 · 共 24 条/)
+  await home.tap('tab', { key: 'inbox' })
+  assert.match(home.render().text, /24 未读.*通知0/)
+  await home.tap('turnPage', { list: 'messages', page: 1 })
+  assert.match(home.render().text, /通知23/)
+  await home.tap('tab', { key: 'profile' })
+  assert.match(home.render().text, /36 服务小时.*24 核定记录.*服务0/)
+  await home.tap('turnPage', { list: 'records', page: 1 })
+  assert.match(home.render().text, /服务23/)
+  assert.equal(home.page.data.view.paging.events.page, 1)
+  assert.equal(home.page.data.view.paging.messages.page, 1)
+  admin = true
+  const people = await mini.open('members')
+  assert.match(people.render().text, /团队成员 · 24.*第0人/)
+  await people.tap('turnPage', { page: 1 })
+  assert.match(people.render().text, /第23人/)
+  assert.doesNotMatch(people.render().text, /第0人/)
+  const detail = await mini.open('event', { id: 'event21' })
+  assert.equal(detail.page.data.view.events.length, 1)
+  assert.equal(detail.page.data.event.title, '第21场')
+  assert.match(detail.render().text, /第21场/)
+  assert.ok(!mini.dialogs.includes('提示'))
 })

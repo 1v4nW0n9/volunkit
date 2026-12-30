@@ -151,7 +151,12 @@ function localSession(config, storage, clock = Date.now) {
   function call(input) {
     const cmd = { ...input }
     if (!readOnly(cmd.type)) cmd.requestId = cmd.requestId || requestId()
-    if (cmd.type !== 'report' && !String(cmd.type).startsWith('workspace') && !cmd.token && saved.token)
+    if (
+      cmd.type !== 'report' &&
+      !/^(?:workspace|archive|restoreEvent)/.test(cmd.type) &&
+      !cmd.token &&
+      saved.token
+    )
       cmd.token = saved.token
     const ctx = demoContext(config, saved.actor, clock())
     const { state, reply } = request(saved.state, ctx, cmd)

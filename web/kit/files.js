@@ -1,6 +1,7 @@
 const { html, button, dialog, download } = require('../base')
-const { RuleError, ensure, localTime } = require('../../core/validate')
-const { table, names, forms, status, MAX_ROWS } = require('../../core/work/plan')
+const { RuleError, ensure, localTime, legacyLine } = require('../../core/validate')
+const { table, names, forms, status, sources, MAX_ROWS } = require('../../core/work/plan')
+const { compareImport } = require('../../core/work/import')
 const { inspect, groups, sum, resources } = require('../../core/work/inspect')
 const { delimited, MAX_FILE, mappingFor, mapRows } = require('../../io/tables')
 const { readExcel, writeExcel, type } = require('../../io/excel')
@@ -23,6 +24,22 @@ async function readFile(file) {
   return delimited(text)
 }
 
+function conflictTable(diff, spec) {
+  const head = ['原表行', '编号', '已有行', '字段', '当前值', '表格值']
+  const rows = diff.conflicts.flatMap((r) =>
+    (r.differences.length ? r.differences : [{ before: sources[r.source], after: sources.sheet }]).map(
+      (d) => [
+        r.line,
+        legacyLine(r.code),
+        r.id + (r.excluded ? '（已排除）' : ''),
+        d.key ? spec.fields[d.key] : '来源',
+        legacyLine(d.before),
+        legacyLine(d.after),
+      ],
+    ),
+  )
+  return { head, rows }
+}
 function importForm(batch, kind, preview, run) {
   const spec = table(batch.plan, kind)
   form(
@@ -61,6 +78,8 @@ function importForm(batch, kind, preview, run) {
         const mappingValues = matched.map((_, i) => +f['c' + i])
         const rows = mapRows(data, spec, mappingValues)
         const cmd = { type: 'import', kind, rows }
+        const diff = compareImport(batch, kind, rows)
+        const conflicts = conflictTable(diff, spec)
         const candidate = preview(cmd)
         const report = inspect(candidate, kind)
         const newRows = report.lines.slice(batch[kind].length)
@@ -69,29 +88,42 @@ function importForm(batch, kind, preview, run) {
         const moved = old.ready.filter((r) => !activeIds.has(r.id)).length
         const cols = Object.keys(spec.fields).filter((_, i) => mappingValues[i] >= 0)
         form(
-          '确认追加 ' + rows.length + ' 条',
+          diff.additions.length ? '确认追加 ' + diff.additions.length + ' 条' : '无需追加',
           html`<div class="stack">
+        <p>${diff.additions.length} 条新增 · ${diff.unchanged} 条内容相同已跳过 · ${diff.conflicts.length} 条冲突</p>
+        ${
+          !!diff.conflicts.length &&
+          html`<div class="warning">冲突行不会覆盖原记录。如需更正，请返回名单逐条核实。以下最多展示 20 项差异。</div>
+        ${grid(conflicts.head, conflicts.rows.slice(0, 20))}
+        <div>${button('differences', '下载全部差异 CSV', 'mini light', 'download')}<small>含原始登记内容，请妥善保管。</small></div>`
+        }
         <div class="note">追加后全表 ${report.ready.length} 条有效，${report.issues.length} 条待核对，${report.waiting.length} 条待分配或候补。</div>
         ${data.rows.length > rows.length && html`<p>所选列全空，跳过 ${data.rows.length - rows.length} 行。</p>`}
         ${moved > 0 && html`<div class="warning">原有 ${moved} 条将因重复或上限移出有效名单，请先核对。</div>`}
-        <p class="small">原表前 ${Math.min(rows.length, 4)} 条 · 超长内容仅在预览中截短</p>
-        ${grid(
-          ['来源', '已选内容', '结果'],
-          newRows.slice(0, 4).map((r) => [
-            r.line,
-            cols
-              .map((k) => r.values[k].slice(0, 45))
-              .filter(Boolean)
-              .join(' · '),
-            r.errors.join('、') || r.wait || '通过',
-          ]),
-        )}
+        ${newRows.length > 0 && html`<p class="small">新增前 ${Math.min(newRows.length, 4)} 条 · 超长内容仅在预览中截短</p>`}
+        ${
+          newRows.length > 0 &&
+          grid(
+            ['来源', '已选内容', '结果'],
+            newRows.slice(0, 4).map((r) => [
+              r.line,
+              cols
+                .map((k) => r.values[k].slice(0, 45))
+                .filter(Boolean)
+                .join(' · '),
+              r.errors.join('、') || r.wait || '通过',
+            ]),
+          )
+        }
       </div>`,
-          '确认追加',
-          () => run(cmd),
+          newRows.length ? (diff.conflicts.length ? '只追加新增行' : '确认追加') : '关闭并保留原记录',
+          () => (newRows.length ? run(cmd) : dialog.close()),
           true,
           button('remap', '返回改列', 'link'),
         )
+        if (conflicts.rows.length)
+          dialog.querySelector('[data-action=differences]').onclick = () =>
+            download('VolunKit-导入差异.csv', csv([conflicts.head, ...conflicts.rows]), 'text/csv')
         dialog.querySelector('[data-action=remap]').onclick = () => mapping(data, mappingValues)
       },
       true,
@@ -163,7 +195,15 @@ function printPages(project, batch, rows, totals = false) {
         r.resource,
         r.units,
         r.task.owner || ' ',
-        [r.values.method, status(plan, r.task.stage)].filter(Boolean).join(' · '),
+        [
+          r.values.method,
+          r.split
+            ? `分批 · 已收 ${r.split.received} · 在途 ${r.split.inTransit} · 尚未实收 ${r.split.unreceived}`
+            : status(plan, r.task.stage),
+          r.task.delivery?.received && !r.split ? '实收 ' + r.task.delivery.received : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
         html`<span class="signature">${r.task.stage === 'done' ? '✓' : ''}</span>`,
       ]),
     )}

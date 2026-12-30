@@ -13,6 +13,8 @@ const actors = {
   planner: '排班乙',
   reviewer: '审核丙',
   observer: '观察丁',
+  leader: '领队戊',
+  publisher: '转发己',
 }
 function controls() {
   return html`${button('rehearse', '切换角色', 'soft', 'switch')}${button('endRole', '返回管理员', 'link', 'back')}`
@@ -28,6 +30,7 @@ function rehearsal(ui, adopt, navigate, render, id) {
       ui.exercise?.grant.area || report.ready.find((row) => row.task.owner === actors.worker)?.area
     const choices = Object.entries(roles).filter(([role]) => {
       if (role === 'worker') return areas.length
+      if (role === 'leader' || role === 'publisher') return batch.plan.opening === 'dual'
       if (role === 'planner') return batch.plan.shifts
       if (role === 'reviewer') return batch.plan.shifts && batch.plan.hours
       return true

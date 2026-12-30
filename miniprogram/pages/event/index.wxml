@@ -14,6 +14,23 @@
     <view class="muted">{{event.location}}</view>
     <view class="copy space" wx:if="{{event.note}}">{{event.note}}</view>
     <view class="warning" wx:if="{{event.feedback}}">{{event.feedback}}</view>
+    <view wx:if="{{event.paperRoster}}" class="sub gap">纸质接续 · {{event.paperRoster.at}} · {{event.paperRoster.reason}}</view>
+    <view wx:if="{{event.paperStart}}" class="sub gap">实际开场 {{event.began}} · 补录于 {{event.paperStart.at}} · {{event.paperStart.reason}}</view>
+    <view wx:if="{{event.delayedTo}}" class="warning">延至 {{event.delayedTo}} 开场，结束时间不变</view>
+    <view class="panel space" wx:if="{{event.can.takeover || event.can.offerHandoff || event.lastTakeover}}">
+      <view class="title">负责人移交</view>
+      <view class="sub gap" wx:if="{{event.lastTakeover}}">最近移交 · {{event.lastTakeover.summary}}</view>
+      <view wx:if="{{event.handoff}}" class="sub gap">待审批 · {{event.ownerName}} → {{event.handoff.name}} · {{event.handoff.reason}}</view>
+      <view wx:if="{{event.can.reviewHandoff}}" class="actions">
+        <button class="soft small" bindtap="reviewHandoff" data-accept="no">退回申请</button>
+        <button class="btn small" bindtap="reviewHandoff" data-accept="yes">批准交接</button>
+      </view>
+      <picker wx:if="{{event.can.offerHandoff && event.successors.length}}" bindchange="takeover" data-routine="yes" range="{{event.successors}}" range-key="name"><view class="picker">申请交接 · 选择接任人</view></picker>
+      <block wx:if="{{event.can.takeover}}">
+        <picker wx:if="{{event.successors.length}}" bindchange="takeover" range="{{event.successors}}" range-key="name"><view class="picker">应急接管 · 选择接任负责人</view></picker>
+        <view wx:else class="sub gap">需要移交时，请先为另一位未报名或预约本场的在册成员授予负责人权限。</view>
+      </block>
+    </view>
     <view wx:if="{{event.can.review}}" class="actions">
       <button class="btn" bindtap="review" data-result="yes">通过并发布</button>
       <button class="soft" bindtap="review" data-result="no">退回修改</button>
@@ -27,6 +44,7 @@
       <view class="sub">{{event.requirement}}</view>
       <view class="sub">{{team.terms.owner}} · {{event.ownerName}}　{{event.minutes}} 分钟</view>
       <view class="sub">{{event.hourText}}</view>
+      <view wx:if="{{event.onsiteLabel}}" class="sub gap">{{event.onsiteLabel}}</view>
       <view class="warning" wx:if="{{event.urgent}}">人员不足，暂停新增预约。原有预约已保留。
         <button class="link" wx:if="{{event.own}}" bindtap="copy" data-text="{{event.urgentText}}">复制补招文案</button>
       </view>
@@ -76,16 +94,22 @@
       </form>
       <view class="sub gap" wx:elif="{{event.status.opening==='paused'}}">暂不接收新预约，原有预约保留。</view>
     </view>
-    <view class="panel" wx:if="{{event.own && (event.stage==='published' || event.stage==='running')}}">
+    <view class="panel" wx:if="{{event.own && (event.stage==='published' || event.stage==='checkin' || event.stage==='running')}}">
       <view class="title">现场签到</view>
       <view wx:if="{{event.checkin}}">
-        <view class="count code">{{event.checkin.code}}</view>
-        <view class="sub">{{event.checkin.expired?'签到码已过期':'仅在现场展示，有效至 '+event.checkin.expires}}</view>
+        <view wx:if="{{event.can.renewCode}}" class="count code">{{event.checkin.code}}</view>
+        <view wx:if="{{event.can.renewCode}}" class="sub">{{event.checkin.expired?'签到码已过期':'仅在现场展示，有效至 '+event.checkin.expires}}</view>
         <view class="actions">
           <button wx:if="{{event.can.renewCode}}" class="soft" bindtap="action" data-action="renewCode">刷新签到码</button>
-          <button class="btn" bindtap="action" data-action="close">结束活动</button>
+          <button wx:if="{{event.can.close}}" class="btn" bindtap="action" data-action="close">结束活动</button>
+          <button wx:if="{{event.can.delay}}" class="soft" bindtap="delay">延迟开场</button>
+          <button wx:if="{{event.can.beginPaper}}" class="btn" bindtap="paper" data-action="beginPaper">补录实际开场</button>
+          <button wx:if="{{event.can.begin}}" class="btn" bindtap="action" data-action="begin">正式开场</button>
         </view>
+        <button wx:if="{{event.can.close}}" class="negative" bindtap="abort">中止活动</button>
+        <view wx:if="{{event.kickoffNote}}" class="sub gap">{{event.kickoffNote}}</view>
       </view>
+      <button wx:elif="{{event.can.openPaper}}" class="soft space" bindtap="paper" data-action="openPaper">事后核对纸质签到表</button>
       <button wx:elif="{{event.can.start}}" class="btn space" bindtap="action" data-action="start">开启现场签到</button>
       <view wx:else class="sub gap">{{event.startReason}}</view>
     </view>
@@ -99,6 +123,8 @@
             <button class="soft small" data-action="reject" data-id="{{item.userId}}" bindtap="participant">拒绝</button>
             <button class="btn small" data-action="accept" data-id="{{item.userId}}" bindtap="participant">通过</button>
           </block>
+          <picker wx:if="{{item.replace && event.substitutes.length}}" data-id="{{item.userId}}" bindchange="substitute" range="{{event.substitutes}}" range-key="name"><view class="picker">安排替补</view></picker>
+          <button wx:if="{{item.backfill}}" class="soft small" bindtap="backfill" data-id="{{item.userId}}">补录</button>
           <button wx:if="{{item.settle}}" class="btn small" data-action="settle" data-id="{{item.userId}}" bindtap="participant">核定分钟</button>
           <button wx:if="{{item.grant}}" class="btn small" data-action="grant" data-id="{{item.userId}}" bindtap="participant">授予资质</button>
         </view>

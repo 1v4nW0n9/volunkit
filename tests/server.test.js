@@ -60,7 +60,9 @@ test('independent team server persists data, rejects stale writes and scopes tem
   assert.equal(send(submit('alternate-request')).result.waiting, true)
   assert.doesNotMatch(JSON.stringify(first.view), /家甲|audit|roster|volunteers/)
   const worker = owner(issue('worker', '林长', '一组')).result.secret
-  const desk = owner(issue('desk', '轮值')).result.secret
+  const personal = issue('desk', '轮值')
+  Object.assign(personal.data, { member: true, days: 1 })
+  const desk = db.operate(owner(personal).result.secret, { op: 'activate' }).result.session
   const claim = { op: 'apply', revision: 3, data: { type: 'claim', id: 1 }, requestId: 'claim-one' }
   deny(() => db.operate(desk, { ...claim, data: { type: 'configure' } }), 'ACCESS')
   deny(
@@ -79,7 +81,7 @@ test('independent team server persists data, rejects stale writes and scopes tem
   const id = view.links.find((l) => l.role === 'worker').id
   owner({ op: 'revoke', data: { id } })
   deny(() => db.operate(worker, claim), 'AUTH')
-  now += 2 * 3600000
+  now += 24 * 3600000
   deny(() => send({ op: 'view' }), 'AUTH')
   assert.deepEqual(owner({ op: 'view' }).view.links, [])
 })
@@ -167,4 +169,140 @@ test('the immediate preview can only read the public launcher and never accepts 
   for (const name of ['private/web/admin.txt', 'server.cjs', 'package.json', 'dist/demo.html', 'api'])
     assert.equal((await fetch(url + '/' + name)).status, 404)
   assert.equal((await fetch(url, { method: 'POST' })).status, 404)
+})
+test('intake budgets survive restart, count rejected attempts, exempt retries and isolate links', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volunkit-rate-'))
+  const file = path.join(dir, 'private.sqlite'),
+    admin = random()
+  let now = NOW
+  const open = () => store(file, admin, () => now)
+  let db = open()
+  t.after(() => {
+    db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const owner = (body) => db.operate(admin, body)
+  owner({ op: 'install', data: p() })
+  const first = issue('intake', '公开甲')
+  first.data.intakeLimit = 2
+  const a = owner(first).result.secret,
+    b = owner(issue('intake', '公开乙')).result.secret
+  const request = submit('first-entry')
+  const code = db.operate(a, request).result.code
+  for (let i = 0; i < 59; i++) {
+    const invalid = submit('invalid-' + i)
+    invalid.data.values.reference = ''
+    assert.throws(() => db.operate(a, invalid), { code: 'REVIEW' })
+  }
+  db.close()
+  db = open()
+  assert.throws(() => db.operate(a, submit('second-entry')), { code: 'RATE' })
+  assert.ok(db.operate(b, submit('second-entry')).result.code)
+  assert.equal(db.operate(a, request).result.code, code)
+  now += 60001
+  assert.ok(db.operate(a, submit('second-entry')).result.code)
+  assert.throws(() => db.operate(a, submit('third-entry')), { code: 'INTAKE_LIMIT' })
+  assert.ok(db.operate(a, request).result.replayed)
+  const { project } = owner({ op: 'view' }).view
+  assert.equal(project.revision, 4)
+  assert.throws(
+    () => db.operate(b, { op: 'apply', requestId: 'purge-admin', data: { type: 'purge', ids: [1] } }),
+    { code: 'ACCESS' },
+  )
+  const purged = owner({
+    op: 'apply',
+    revision: 4,
+    requestId: 'admin-purge',
+    data: { type: 'purge', ids: [1], batchId: 1 },
+  }).view.project
+  assert.equal(purged.batches[0].demands[0].id, 2)
+  assert.throws(() => db.operate(a, submit('fourth-entry')), { code: 'INTAKE_LIMIT' })
+  assert.throws(() => owner(issue('desk', '值班')), { code: 'ACCESS' })
+})
+test('invalid, oversized, interrupted and timed out bodies never enter a transaction and diagnostics are bounded', async (t) => {
+  const http = require('node:http')
+  const { once } = require('node:events')
+  const key = random()
+  const seen = [],
+    logs = []
+  const db = {
+    role: () => 'worker',
+    operate: (_, body) => {
+      seen.push(body.op)
+      if (body.op === 'view') throw Object.assign(new TypeError(key), { code: 'ERR_SQLITE_ERROR' })
+      throw Object.assign(new Error(key), { name: key, code: key })
+    },
+  }
+  const server = webServer(db, '', 'https://test.invalid', {
+    bodyTimeout: 120,
+    log: (item) => logs.push(item),
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  assert.ok(server.requestTimeout > 120000)
+  const send = (write, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          port: server.address().port,
+          host: '127.0.0.1',
+          path: '/api',
+          method: 'POST',
+          headers: {
+            host: 'test.invalid',
+            authorization: 'Bearer ' + key,
+            'content-type': 'application/json',
+            ...headers,
+          },
+        },
+        (res) => {
+          let content = ''
+          res
+            .setEncoding('utf8')
+            .on('data', (part) => (content += part))
+            .on('end', () => resolve({ status: res.statusCode, ...JSON.parse(content) }))
+        },
+      )
+      req.setTimeout(3000, () => req.destroy(new Error('response timeout')))
+      req.on('error', reject)
+      write(req)
+    })
+  assert.equal((await send((r) => r.end('{}'), { 'content-type': 'text/plain' })).status, 415)
+  assert.equal((await send((r) => r.end('{'))).status, 400)
+  assert.equal((await send((r) => r.end(Buffer.from([0x22, 0xff, 0x22])))).status, 400)
+  const extra = 'a'.repeat(17000)
+  assert.equal((await send((r) => r.end(extra))).status, 413)
+  assert.equal(
+    (
+      await send((r) => {
+        r.write('[')
+        r.end(extra)
+      })
+    ).status,
+    413,
+  )
+  assert.equal((await send((r) => r.write('{'))).status, 408)
+  const accepted = once(server, 'request')
+  let pending
+  const stop = send((r) => {
+    pending = r
+    r.write('{"op":"apply"}')
+  }).catch((e) => e.code)
+  const [incoming] = await accepted
+  const closed = once(incoming, 'aborted')
+  pending.destroy()
+  await closed
+  assert.equal(await stop, 'ECONNRESET')
+  assert.deepEqual(seen, [])
+  assert.deepEqual(logs, [])
+  for (const op of ['view', key]) {
+    const response = await send((r) => r.end(JSON.stringify({ op })))
+    assert.equal(response.status, 500)
+    assert.equal(JSON.stringify(response).includes(key), false)
+  }
+  assert.deepEqual(logs, [
+    { name: 'TypeError', operation: 'view', code: 'ERR_SQLITE_ERROR' },
+    { name: 'Error', operation: 'unknown', code: 'SERVER' },
+  ])
 })

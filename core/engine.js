@@ -1,4 +1,18 @@
-const { ensure, copy, text, integer, oneOf, bool, object, parseTime } = require('./validate')
+const { nextId, notify, interested, requireOwner, requireAdmin } = require('./event-helpers')
+const { ownership, onsite, finish } = require('./onsite')
+const { replay, record } = require('./history')
+const {
+  ensure,
+  copy,
+  text,
+  integer,
+  oneOf,
+  bool,
+  object,
+  parseTime,
+  noteText,
+  legacyLine,
+} = require('./validate')
 const rules = require('./rules')
 const { snapshot } = require('./config')
 const service = require('./service')
@@ -34,33 +48,6 @@ function checkContext(state, ctx) {
   )
 }
 
-function nextId(state, prefix) {
-  state.serial++
-  return prefix + state.serial.toString(36)
-}
-
-function notify(state, ctx, to, event, message) {
-  if (!to) return
-  state.messages.unshift({
-    id: nextId(state, 'm'),
-    to,
-    at: ctx.now,
-    eventId: event ? event.id : null,
-    title: event ? event.title : ctx.config.team.brand.team,
-    body: message,
-    read: false,
-  })
-}
-
-function interested(event) {
-  const { participants, bookings } = event.shift
-  return new Set([
-    event.ownerId,
-    ...participants.filter((p) => ['pending', 'confirmed'].includes(p.status)).map((p) => p.userId),
-    ...bookings.filter((b) => b.status === 'confirmed').map((b) => b.userId),
-  ])
-}
-
 // Re-evaluate current qualifications on every change. The policy snapshot and the
 // old participation are retained even if a member is no longer eligible.
 function reconcile(state, ctx, event) {
@@ -69,13 +56,13 @@ function reconcile(state, ctx, event) {
   for (const p of shift.participants) {
     if (!['pending', 'confirmed'].includes(p.status)) continue
     const person = rules.memberOf(state, p.userId)
-    if (!rules.eligibility(event, person, ctx.now)) continue
+    if (!rules.eligibility(event, person)) continue
     p.status = 'disqualified'
     p.endedAt = ctx.now
     notify(state, ctx, p.userId, event, '在册状态或资质发生变化，岗位报名已失效。')
     notify(state, ctx, event.ownerId, event, person.name + ' 的岗位报名已失效，请检查人员配备。')
   }
-  const need = rules.staffing(state, event, ctx.now).missing
+  const need = rules.staffing(state, event).missing
   if (!event.rules.audience) return
   if (need > 0) {
     if (shift.confirmations.length || (shift.invite && !shift.paused)) {
@@ -95,18 +82,6 @@ function reconcile(state, ctx, event) {
     shift.paused = false
     if (!shift.invite) shift.invite = ctx.token()
   }
-}
-
-function requireAdmin(person) {
-  ensure(person.admin, 'FORBIDDEN', '需要管理权限')
-}
-
-function requireOwner(event, person) {
-  ensure(
-    event.ownerId === person.id && rules.hasRole(person, 'owner'),
-    'FORBIDDEN',
-    '仅本场负责人可以操作',
-  )
 }
 
 function manageMember(state, ctx, cmd, user) {
@@ -129,7 +104,7 @@ function manageMember(state, ctx, cmd, user) {
     ensure(
       !state.events.some((e) => e.ownerId === target.id && !['closed', 'cancelled'].includes(e.stage)),
       'OWNER_BUSY',
-      '该成员仍有负责中的活动，请先结清或取消活动',
+      '该成员仍有负责中的活动，请先在活动详情移交、结清或取消活动',
     )
   }
   if (cmd.status === 'declined') ensure(target.status === 'applying', 'STAGE', '只能退回待审核的申请')
@@ -163,7 +138,7 @@ function eventFields(cmd, now) {
   return {
     title: text(cmd.title, '活动名称', 48),
     location: text(cmd.location, '集合地点', 64),
-    note: text(cmd.note === undefined ? '' : cmd.note, '活动说明', 500, 0),
+    note: noteText(cmd.note === undefined ? '' : cmd.note, '活动说明', 500),
     startsAt,
   }
 }
@@ -203,7 +178,11 @@ function updateEvent(state, ctx, cmd, user, event) {
   }
   if (cmd.type === 'review') {
     requireAdmin(user)
-    ensure(event.ownerId !== user.id, 'FORBIDDEN', '不能审批自己发起的活动')
+    ensure(
+      event.ownerId !== user.id && event.creatorId !== user.id,
+      'FORBIDDEN',
+      '不能审批自己发起的活动',
+    )
     ensure(event.stage === 'pending', 'STAGE', '该申请已处理')
     bool(cmd.accept, '审批结果')
     if (cmd.accept) ensure(event.startsAt > ctx.now, 'DATE', '活动已过期，请退回修改')
@@ -220,8 +199,16 @@ function updateEvent(state, ctx, cmd, user, event) {
   }
   if (cmd.type === 'cancel') {
     requireOwner(event, user)
-    ensure(['published', 'pending', 'returned'].includes(event.stage), 'STAGE', '活动已开始或结束')
+    ensure(
+      ['published', 'pending', 'returned', 'checkin'].includes(event.stage),
+      'STAGE',
+      '已开场请使用中止活动',
+    )
     event.feedback = text(cmd.reason, '取消原因', 160)
+    event.shift.finalStaff = rules.staffing(state, event)
+    event.shift.checkin = null
+    event.closedAt = ctx.now
+    delete event.handoff
     event.stage = 'cancelled'
     event.shift.invite = null
     for (const id of interested(event)) notify(state, ctx, id, event, '活动已取消，' + event.feedback)
@@ -236,8 +223,7 @@ function updateEvent(state, ctx, cmd, user, event) {
   if (cmd.type === 'close') {
     requireOwner(event, user)
     ensure(event.stage === 'running', 'STAGE', '本场尚未开始或已结束')
-    event.stage = 'closed'
-    event.shift.checkin = null
+    finish(state, event, ctx)
   }
 }
 
@@ -259,8 +245,8 @@ function recruit(state, ctx, cmd, user, event) {
     ensure(p && p.status === 'pending', 'STAGE', '该申请不可审核')
     bool(cmd.accept, '审核结果')
     if (cmd.accept) {
-      ensure(!rules.staffing(state, event, ctx.now).full, 'FULL', '岗位人数已满')
-      const why = rules.eligibility(event, rules.memberOf(state, p.userId), ctx.now)
+      ensure(!rules.staffing(state, event).full, 'FULL', '岗位人数已满')
+      const why = rules.eligibility(event, rules.memberOf(state, p.userId))
       ensure(!why, 'INELIGIBLE', why)
     }
     p.status = cmd.accept ? 'confirmed' : 'rejected'
@@ -307,7 +293,10 @@ function reserve(state, ctx, cmd, user, event) {
     const row = event.shift.bookings.find((b) => b.id === cmd.bookingId && b.status === 'confirmed')
     ensure(row, 'NOT_FOUND', '没有这笔有效预约')
     oneOf(cmd.stage, ['issue', 'done'], '参与结果')
-    row.task = service.progress(row.task || service.newTask(), cmd, { actor: user.name, now: ctx.now })
+    row.task = service.progress(row.task || service.newTask(), cmd, {
+      actor: legacyLine(user.name, '活动负责人'),
+      now: ctx.now,
+    })
     notify(
       state,
       ctx,
@@ -363,16 +352,30 @@ function reserve(state, ctx, cmd, user, event) {
 
 function attendance(state, ctx, cmd, user, event) {
   const shift = event.shift
-  if (cmd.type === 'start' || cmd.type === 'renewCode') {
+  const offline = cmd.type === 'openPaper'
+  if (cmd.type === 'start' || cmd.type === 'renewCode' || offline) {
     requireOwner(event, user)
-    if (cmd.type === 'start') {
-      rules.mayStart(state, event, ctx)
-      event.stage = 'running'
+    if (cmd.type === 'start' || offline) {
+      if (offline) {
+        ensure(
+          event.stage === 'published' && rules.paperWindow(event, ctx.now),
+          'STAGE',
+          '仅可为已过计划结束时间的已发布活动核对纸质记录',
+        )
+        event.paperRoster = { at: ctx.now, by: user.id, reason: text(cmd.reason, '补录依据', 100) }
+      } else rules.mayStart(state, event, ctx)
+      event.stage = 'checkin'
+      shift.invite = null
+      shift.openedAt = ctx.now
       for (const row of shift.participants.filter((p) => p.status === 'pending')) {
         row.status = 'rejected'
-        notify(state, ctx, row.userId, event, '本场已开始，未确认的岗位申请已关闭。')
+        notify(state, ctx, row.userId, event, '本场名单已锁定，未确认的岗位申请已关闭。')
       }
-    } else ensure(event.stage === 'running', 'STAGE', '本场未在签到')
+      if (offline) {
+        shift.checkin = { code: '', expiresAt: ctx.now, attempts: {} }
+        return
+      }
+    } else ensure(['checkin', 'running'].includes(event.stage), 'STAGE', '本场未在签到')
     const end = rules.endTime(event)
     ensure(ctx.now < end, 'LATE', '已超过本场计划结束时间')
     shift.checkin = { code: ctx.code(), expiresAt: Math.min(ctx.now + 15 * 60000, end), attempts: {} }
@@ -380,12 +383,12 @@ function attendance(state, ctx, cmd, user, event) {
   }
   const p = rules.participant(event, user.id)
   ensure(
-    event.stage === 'running' && p && p.status === 'confirmed',
+    ['checkin', 'running'].includes(event.stage) && p && p.status === 'confirmed',
     'FORBIDDEN',
     '仅本场已确认的成员可签到',
   )
   ensure(p.checkedAt === null, 'DUPLICATE', '你已经签到')
-  const why = rules.eligibility(event, user, ctx.now)
+  const why = rules.eligibility(event, user)
   ensure(!why, 'INELIGIBLE', why)
   const check = shift.checkin
   ensure(ctx.now < rules.endTime(event), 'LATE', '已超过本场计划结束时间')
@@ -403,10 +406,15 @@ function attendance(state, ctx, cmd, user, event) {
 
 function settle(state, ctx, cmd, user, event) {
   requireOwner(event, user)
-  ensure(['running', 'closed'].includes(event.stage), 'STAGE', '尚未开始签到')
   ensure(cmd.userId !== user.id, 'FORBIDDEN', '不能自行核定')
-  const p = rules.participant(event, cmd.userId)
-  ensure(p && p.checkedAt !== null && p.status === 'confirmed', 'ATTENDANCE', '必须先完成现场签到')
+  const p = event.shift.participants.find(
+    (row) =>
+      row.userId === cmd.userId &&
+      ['confirmed', 'replaced'].includes(row.status) &&
+      row.checkedAt !== null,
+  )
+  ensure(p, 'ATTENDANCE', '必须先完成现场签到')
+  ensure(['running', 'closed'].includes(event.stage), 'STAGE', '请先确认正式开场')
   ensure(!p.outcome, 'DUPLICATE', '该参与记录已结算')
   const policy = event.rules.settlement
   const member = rules.memberOf(state, p.userId)
@@ -462,6 +470,16 @@ function settle(state, ctx, cmd, user, event) {
 }
 
 const handlers = {
+  openPaper: attendance,
+  beginPaper: onsite,
+  takeover: ownership,
+  offerHandoff: ownership,
+  reviewHandoff: ownership,
+  substitute: onsite,
+  delay: onsite,
+  begin: onsite,
+  abort: onsite,
+  backfill: onsite,
   resubmit: updateEvent,
   review: updateEvent,
   cancel: updateEvent,
@@ -483,8 +501,17 @@ const handlers = {
 
 function dispatch(state, ctx, cmd) {
   const user = userFor(state, ctx)
+  if (cmd.type === 'maintain') {
+    requireAdmin(user)
+    return {}
+  }
   if (cmd.type === 'apply') {
     ensure(['visitor', 'declined'].includes(user.status), 'STAGE', '请勿重复申请')
+    ensure(
+      state.members.filter((m) => m.status === 'applying').length < 100,
+      'PENDING_LIMIT',
+      '待审申请已达 100 人，请先联系管理员审核',
+    )
     const member = {
       id: user.id,
       name: text(cmd.name, '成员称呼', 20),
@@ -506,7 +533,39 @@ function dispatch(state, ctx, cmd) {
   ensure(Object.prototype.hasOwnProperty.call(handlers, cmd.type), 'UNKNOWN', '不支持此操作')
   const event = state.events.find((e) => e.id === cmd.eventId)
   ensure(event && rules.canSee(event, user, cmd.token), 'NOT_FOUND', '活动不存在或无权查看')
+  // A form opened before A → B → A may still name the current owner.
+  if (
+    event.ownerId === user.id &&
+    [
+      'resubmit',
+      'offerHandoff',
+      'cancel',
+      'close',
+      'decide',
+      'assign',
+      'deliver',
+      'confirm',
+      'start',
+      'openPaper',
+      'beginPaper',
+      'renewCode',
+      'settle',
+      'grant',
+      'backfill',
+      'substitute',
+      'delay',
+      'begin',
+      'abort',
+    ].includes(cmd.type)
+  ) {
+    ensure(
+      (cmd.ownerVersion ?? 0) === (event.lastTakeover?.revision || 0),
+      'STALE',
+      '负责人已变更，请刷新后重新操作',
+    )
+  }
   const result = handlers[cmd.type](state, ctx, cmd, user, event)
+  if (event.handoff && !rules.transferable(event)) delete event.handoff
   return { eventId: event.id, ...result }
 }
 
@@ -516,35 +575,36 @@ function execute(original, ctx, cmd) {
   checkContext(original, ctx)
   object(cmd, '请求')
   ensure(typeof cmd.type === 'string', 'INVALID', '请选择操作')
-  const id = cmd.requestId
-  ensure(typeof id === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id), 'INVALID', '无效的请求编号')
-  const prior = original.audit.find((a) => a.actorId === ctx.actorId && a.requestId === id)
+  const { before: prior, digest } = replay(original, ctx, cmd)
   if (prior) {
-    ensure(
-      prior.type === cmd.type && prior.target === (cmd.eventId || null),
-      'REPLAY',
-      '请为新操作生成新请求编号',
-    )
     return { state: original, result: copy(prior.result), replayed: true }
   }
   if (cmd.type === 'read' && !original.messages.some((m) => m.to === ctx.actorId && !m.read)) {
     return { state: original, result: { ok: true }, replayed: false }
   }
-  const state = copy(original)
+  // The activity reducer never touches the project or undo payload. Only
+  // member suspension can change the workspace's authorization metadata.
+  const state = {
+    ...original,
+    members: ['member', 'apply', 'grant'].includes(cmd.type) ? copy(original.members) : original.members,
+    events: original.events.map((event) =>
+      event.stage === 'published' || event.id === cmd.eventId ? copy(event) : event,
+    ),
+    records: original.records.slice(),
+    messages: cmd.type === 'read' ? original.messages.map((m) => ({ ...m })) : original.messages.slice(),
+  }
+  if (cmd.type === 'member' && original.workspace)
+    state.workspace = { ...original.workspace, grants: original.workspace.grants.map((g) => ({ ...g })) }
   for (const event of state.events) reconcile(state, ctx, event)
   const result = { ok: true, ...dispatch(state, ctx, cmd) }
-  for (const event of state.events) reconcile(state, ctx, event)
-  state.revision++
-  state.audit.push({
-    at: ctx.now,
-    revision: state.revision,
-    requestId: id,
-    actorId: ctx.actorId,
-    type: cmd.type,
-    target: cmd.eventId || null,
-    subject: cmd.userId || null,
-    result: copy(result),
-  })
+  const membershipChanged = cmd.type === 'member' || cmd.type === 'grant'
+  for (const event of state.events)
+    if (membershipChanged || event.id === result.eventId) reconcile(state, ctx, event)
+  const details =
+    cmd.type === 'takeover' || (cmd.type === 'reviewHandoff' && cmd.accept)
+      ? { handover: copy(state.events.find((e) => e.id === cmd.eventId).lastTakeover) }
+      : {}
+  record(state, ctx, cmd, digest, copy(result), details)
   return { state, result, replayed: false }
 }
 

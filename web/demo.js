@@ -102,7 +102,7 @@ function profile(actor) {
         <h2>${me.name || actor.name} <span class="badge">${me.roleLabel}</span></h2>
         <p class="small">${me.statusLabel} · ${me.qualificationLabel}</p></div>
         ${view.canApply && button('apply', '申请加入团队', 'primary', 'plus')}
-        ${me.admin && html`${button('members', '成员与资质管理' + (view.applications ? ' · ' + view.applications : ''), 'primary', 'users')}${button('report', '导出记录', 'light', 'download')}`}
+        ${me.admin && html`${button('members', '成员与资质管理' + (view.applications ? ' · ' + view.applications : ''), 'primary', 'users')}${button('archive-list', '活动归档与恢复', 'light')}${button('report', '导出记录', 'light', 'download')}`}
       </div>
       <div class="personal-stats">
         <div><b>${view.hours}</b>服务小时</div><div><b>${view.records.length}</b>已核定记录</div><div><b>${view.enrolled}</b>参与场次</div>
@@ -145,7 +145,13 @@ function render(scroll = false) {
   view = present(session.call({ type: 'view' }).view, site)
   const actor = session.identities.find((a) => a.id === session.actor())
   const rows = view.events.filter((e) =>
-    filter === 'mine' ? e.enrolled || e.own : filter === 'task' ? e.task : true,
+    filter === 'all'
+      ? !e.archived
+      : filter === 'archive'
+        ? e.archived
+        : filter === 'mine'
+          ? e.enrolled || e.own
+          : e.task,
   )
   current = rows.find((e) => e.id === selected) || rows[0]
   if (!current) mobileDetail = false
@@ -170,6 +176,7 @@ function run(type, fields = {}, message = '已完成') {
   try {
     const cmd = { type, ...fields }
     if (!['apply', 'member', 'read', 'create', 'report'].includes(type)) cmd.eventId = selected
+    if (cmd.eventId && current?.own && type !== 'projectExport') cmd.ownerVersion = current.ownerVersion
     const reply = session.call(cmd)
     if (!reply.ok) return error(reply.message)
     if (type === 'projectExport') {
@@ -189,6 +196,7 @@ function run(type, fields = {}, message = '已完成') {
       mobileDetail = true
     }
     if (['release', 'withdraw'].includes(type)) filter = 'all'
+    if (['close', 'cancel', 'abort'].includes(type)) filter = 'archive'
     dialog.close()
     render(type === 'create')
     toast(message)
@@ -243,7 +251,7 @@ function help() {
         html`<li><b>开放预约</b><p>${approvals.length ? '依次切换身份，完成' + approvals.join('、') + '。' : '岗位人数达标后自动开放。'}由${last}打开邀请卡，模拟访客进入并预约。</p></li>
       <li><b>演示补招</b><p>切回林溪取消报名，查看${terms.owner}的消息及原预约。再次补齐人员${approvals.length ? '并按原流程确认' : ''}。</p></li>`
       }
-      <li><b>现场签到</b><p>${terms.owner}开启签到，${terms.member}输入页面上显示的 6 位签到码。</p></li>
+      <li><b>现场签到</b><p>${terms.owner}开启签到，${terms.member}输入页面上显示的 6 位签到码。负责人可按演练签到表补录江雨和向南，合格人数达标后点「正式开场」。</p></li>
       ${settlement.hours === 'approved_minutes' && html`<li><b>核定时长</b><p>${terms.owner}在名单中为林溪核定 ${amount} 分钟。切回林溪，在「${navigation.profile}」查看服务记录。</p></li>`}
       ${settlement.grant && html`<li><b>确认培训结果</b><p>${terms.owner}在名单中授予「${team.qualifications[settlement.grant]}」资质。此场不记工时。</p></li>`}
       <li><b>结束活动</b><p>${terms.owner}结束活动后，不再接受现场签到。</p></li>
@@ -252,7 +260,9 @@ function help() {
   )
 }
 
+const archives = require('./archives').archiveActions(session, render)
 function perform(action, id) {
+  if (action.startsWith('archive-')) return archives(action, id)
   const e = current
   const send = (type, fields = {}, message) => run(type, fields, message)
   const participant = () => e.roster.find((p) => p.userId === id)
@@ -268,7 +278,7 @@ function perform(action, id) {
       return render()
     case 'select':
       selected = id
-      if (tab !== 'events') filter = 'all'
+      if (tab !== 'events') filter = view.events.find((e) => e.id === id)?.archived ? 'archive' : 'all'
       tab = 'events'
       mobileDetail = true
       return render(true)
@@ -385,6 +395,19 @@ function perform(action, id) {
         '所有报名和自行取消入口将关闭，未通过审核的申请将关闭。',
         '开启签到',
         () => send('start', {}, '已开启签到'),
+      )
+    case 'begin':
+      return confirm('正式开场', '请确认合格成员已到场，现场具备安全服务条件。', '确认开场', () =>
+        send('begin'),
+      )
+    case 'approveHandoff':
+    case 'rejectHandoff':
+      return confirm(
+        '审核交接',
+        e.handoff.name + ' · ' + e.handoff.reason + '。批准后重置邀请或签到码，保留预约和出勤。',
+        action === 'approveHandoff' ? '批准' : '退回',
+        () =>
+          send('reviewHandoff', { proposal: e.handoff.version, accept: action === 'approveHandoff' }),
       )
     case 'renewCode':
       return send('renewCode', {}, '已重置演示签到码的有效期')

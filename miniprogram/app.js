@@ -15,11 +15,22 @@ App({
       templates: site.config.templates,
     }
   },
-  async run(page, cmd = { type: 'view' }, success = '') {
+  async run(page, cmd = { type: 'view' }, success = '', handled = []) {
     if (page.sending) return null
     page.sending = true
     page.setData({ busy: true })
-    if (page.invitation && cmd.type !== 'report') cmd.token = page.invitation
+    if (
+      page.screen &&
+      !cmd.screen &&
+      !/^(?:workspace|archive|restoreEvent|report|projectExport)/.test(cmd.type)
+    )
+      cmd = { ...cmd, screen: page.screen() }
+    if (
+      page.invitation &&
+      cmd.type !== 'report' &&
+      !/^(?:workspace|archive|restoreEvent)/.test(cmd.type)
+    )
+      cmd.token = page.invitation
     try {
       const result = await this.api.call(cmd)
       if (result.view) {
@@ -29,12 +40,15 @@ App({
         if (page.onView) page.onView(view)
       }
       if (!result.ok) {
+        if (handled.includes(result.code)) return result
         this.error(page, result.message || '操作未完成', cmd.type === 'view')
         return null
       }
       if (success) wx.showToast({ title: success, icon: 'none' })
       return result
     } catch (error) {
+      if (site.demo && handled.includes(error.code))
+        return { ok: false, code: error.code, message: error.message }
       this.error(
         page,
         site.demo ? error.message : '连接失败，请下拉刷新核对操作结果',

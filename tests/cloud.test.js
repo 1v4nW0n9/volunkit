@@ -27,7 +27,7 @@ function cloudFixture(initial = null) {
   const db = {
     collection: (name) => doc(data).collection(name),
     async runTransaction(work) {
-      for (let attempt = 0; attempt < 10; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         const before = version
         let write
         const result = await work(
@@ -45,7 +45,7 @@ function cloudFixture(initial = null) {
         }
         return result
       }
-      throw new Error('test transaction contention')
+      throw Object.assign(new Error('transaction exhausted'), { code: 'DATABASE_TRANSACTION_CONFLICT' })
     },
   }
   function call(id, input, appId = APPID) {
@@ -327,7 +327,14 @@ test('500-row handoff keeps the active queue and exceptions through SQLite, WeCh
   const userId = (await send('staff', 'apply', { name: '轮值' })).view.me.id
   await send('operator', 'member', { userId, status: 'active', roles: [], qualifications: {} })
   assert.equal((await cloud.call('staff', { type: 'workspaceView' })).code, 'FORBIDDEN')
-  await send('operator', 'workspaceGrant', { userId, bind: true, ...assignment })
+  await send('operator', 'workspaceGrant', {
+    userId,
+    role: 'worker',
+    bind: true,
+    accessVersion: cloud.data().state.workspace.accessVersion,
+    revision: web.revision,
+    ...assignment,
+  })
   const w = (await send('staff', 'workspaceView')).workspace
   assert.equal(w.rows.length, 50)
   assert.equal(w.rows.filter((r) => r.reference).length, 1)
@@ -336,11 +343,141 @@ test('500-row handoff keeps the active queue and exceptions through SQLite, WeCh
   await send('staff', 'workspaceAct', {
     epoch: w.epoch,
     revision: w.revision,
-    operation: { type: 'progress', stage: 'done', id: 1, confirmedBy: '确认1' },
+    operation: { type: 'progress', stage: 'done', id: 1, confirmedBy: '确认1', received: 2 },
   })
   const returned = restore((await send('operator', 'workspaceExport')).project)
   assert.equal(returned.id, p.id)
   assert.deepEqual(tally(returned), [490, 10, 740, 1, 0, 105])
   assert.equal(returned.batches[0].demands[49].values.area, '商务楼7层701室')
   assert.ok(!JSON.stringify(returned).includes(userId) && !JSON.stringify(returned).includes(secret))
+})
+test('30 simultaneous household bookings for 30 seats recover from a three-attempt backend', async () => {
+  const f = fixture(),
+    token = f.open()
+  const capacity = f.state().events.find((e) => e.id === f.family).rules.audience.capacity
+  Object.assign(capacity, { children: 30, people: 60 })
+  const c = cloudFixture(f.state())
+  const replies = await Promise.all(
+    Array.from({ length: 30 }, (_, i) =>
+      c.call('family-' + i, {
+        type: 'book',
+        eventId: f.family,
+        token,
+        name: '家庭' + i,
+        adults: 1,
+        children: 1,
+        requestId: 'book_once',
+      }),
+    ),
+  )
+  assert.ok(c.retries() > 30)
+  assert.deepEqual(
+    replies.filter((r) => !r.ok).map((r) => r.code),
+    [],
+  )
+  const saved = c.data().state.events.find((e) => e.id === f.family)
+  assert.equal(new Set(saved.shift.bookings.map((b) => b.userId)).size, 30)
+  assert.equal(saved.shift.bookings.length, 30)
+})
+test('conflict retry budget is explicit, bounded and never treats other database failures as BUSY', async () => {
+  const c = cloudFixture()
+  const attempts = []
+  c.db.runTransaction = async (_, limit) => {
+    attempts.push(limit)
+    throw Object.assign(new Error('private data'), { code: 'DATABASE_TRANSACTION_CONFLICT' })
+  }
+  const cmd = { type: 'apply', name: '明月', requestId: 'join_once' }
+  assert.equal((await c.call('x', cmd)).code, 'BUSY')
+  assert.ok(attempts.length > 1 && attempts.length <= 3)
+  assert.ok(attempts.every((t) => Number.isInteger(t) && t > 3))
+  c.db.runTransaction = async () => {
+    attempts.push(0)
+    throw Error('private data')
+  }
+  const previous = attempts.length
+  assert.equal((await c.call('x', cmd)).code, 'STORAGE')
+  assert.equal(attempts.length, previous + 1)
+  assert.equal(c.data(), null)
+})
+test('at 90% new reservations and applications stop but release, check-in, settlement and closing remain writable', async () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token, 'family')
+  const id = (name) => accountId(APPID, name)
+  const state = JSON.parse(
+    JSON.stringify(f.state(), (k, v) =>
+      ['id', 'userId', 'ownerId', 'actorId', 'by', 'to'].includes(k) &&
+      ['owner', 'member', 'family'].includes(v)
+        ? id(v)
+        : v,
+    ),
+  )
+
+  state.padding = 'x'.repeat(Math.floor(MAX_BYTES * 0.9) - JSON.stringify(state).length)
+  const c = cloudFixture(state)
+  const act = (actor, type, other = {}) =>
+    c.call(actor, { type, eventId: f.family, requestId: 'request-' + type, ...other })
+  assert.equal(
+    (await c.call('x', { type: 'apply', name: '明月', requestId: 'join-once' })).code,
+    'LIMIT',
+  )
+  assert.equal((await act('x', 'book', { token, name: '家庭', adults: 1, children: 1 })).code, 'LIMIT')
+  assert.equal(
+    (
+      await c.call('owner', {
+        type: 'create',
+        templateId: 'family_tour',
+        start: '2027-04-10 09:00',
+        title: '活动',
+        location: '南门',
+        requestId: 'create-new',
+      })
+    ).code,
+    'LIMIT',
+  )
+  assert.ok((await act('family', 'release')).ok)
+  c.clock(state.events.find((e) => e.id === f.family).startsAt)
+  const start = await act('owner', 'start')
+  assert.ok(start.ok, start.message)
+  const code = start.view.events.find((e) => e.id === f.family).checkin.code
+  assert.ok((await act('member', 'checkin', { code })).ok)
+  for (const userId of ['a', 'b'])
+    assert.ok(
+      (
+        await act('owner', 'backfill', {
+          userId,
+          actual: require('../core/validate').localTime(
+            state.events.find((e) => e.id === f.family).startsAt,
+          ),
+          reason: '纸质名单',
+          requestId: 'paper-name-' + userId,
+        })
+      ).ok,
+    )
+  assert.ok((await act('owner', 'begin')).ok)
+  assert.ok((await act('owner', 'settle', { userId: id('member'), minutes: 80 })).ok)
+  assert.ok((await act('owner', 'close')).ok)
+  assert.equal(c.data().state.records[0].minutes, 80)
+  assert.ok((await c.call('operator', { type: 'view' })).view.storage.reserved)
+})
+test('cloud failure diagnostics only include recognized operations, categories and codes', async () => {
+  const logs = []
+  const main = handler({
+    db: {
+      collection() {
+        throw new Error('confidential value')
+      },
+    },
+    appId: APPID,
+    adminIds: [],
+    config: defaults(),
+    getContext: () => ({ APPID, OPENID: 'private actor' }),
+    log: (item) => logs.push(item),
+  })
+  assert.equal((await main({ type: 'view' })).code, 'STORAGE')
+  assert.equal((await main({ type: 'private actor' })).code, 'STORAGE')
+  assert.deepEqual(logs, [
+    { name: 'Error', operation: 'view', code: 'STORAGE' },
+    { name: 'TypeError', operation: 'unknown', code: 'STORAGE' },
+  ])
 })

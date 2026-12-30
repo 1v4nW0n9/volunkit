@@ -526,7 +526,7 @@ test('two invited people on batch 2 can check in and review minutes without the 
           role: '讲解',
           area: '河谷',
           requires: '基础培训',
-          start: '2027-04-06 09:00',
+          start: require('../../core/validate').localTime(Date.now() - 60000),
           minutes: 120,
           minimum: 1,
           maximum: 1,
@@ -564,6 +564,167 @@ test('two invited people on batch 2 can check in and review minutes without the 
   } finally {
     await planner.close()
     await reviewer.close()
+    await team.close()
+  }
+})
+test('administrator confirms displacement and cleanup and issues desk access only to personal members', async ({
+  page: p,
+}) => {
+  const team = await service()
+  try {
+    await p.setViewportSize({ width: 390, height: 844 })
+    await signIn(p, team)
+    const ctx = { actor: '原项目岗', now: NOW }
+    let project = jointProject()
+    project.batches[0].plan.limit = 3
+    project = change(
+      project,
+      { type: 'exclude', batchId: 1, id: 1, kind: 'demands', reason: '待查' },
+      ctx,
+    )
+    project = change(
+      project,
+      {
+        type: 'submit',
+        batchId: 1,
+        kind: 'demands',
+        values: { reference: '测试补录', code: 'entry-id', area: '东线' },
+      },
+      ctx,
+    )
+    await openFile(p, project)
+    await click(p, 'links')
+    await field(p, 'role').selectOption('intake')
+    await expect(field(p, 'intakeLimit')).toHaveValue('500')
+    await field(p, 'role').selectOption('desk')
+    await expect(field(p, 'method')).toHaveValue('member')
+    await expect(field(p, 'method')).toBeDisabled()
+    await p.keyboard.press('Escape')
+    await p.locator('[data-action="go"][data-value="demands"]:visible').first().click()
+    await click(p, 'restore')
+    await expect(p.locator('dialog')).toContainText('1 条已登记')
+    await submit(p)
+    await expect(p.locator('dialog')).toBeHidden()
+    await click(p, 'purge')
+    await expect(p.locator('dialog')).toContainText('无法恢复')
+    await p.keyboard.press('Escape')
+    await expect(p.locator('main')).toContainText('测试补录')
+    await click(p, 'purge')
+    await submit(p)
+    await expect(p.locator('main')).not.toContainText('测试补录')
+    await click(p, 'save')
+    const after = restore(await takeDownload(p))
+    expect(after.batches[0].cleared).toEqual([{ id: 4, version: after.revision }])
+  } finally {
+    await team.close()
+  }
+})
+test('offline save offers a plain restorable backup when the last handoff has been used', async ({
+  page,
+}) => {
+  const transfer = require('../../core/work/transfer')
+  const { createHash } = require('node:crypto')
+  const p = jointProject()
+  const hops = Array.from({ length: transfer.MAX_HOPS }, (_, i) => ({
+    from: i === 0 ? 'web' : 'offline',
+    to: 'offline',
+    id: 'offline_history_' + i,
+    at: NOW + i,
+    revision: p.revision,
+  }))
+  const last = hops.pop()
+  const file = transfer.seal(transfer.outgoing(p, hops, last), (s) =>
+    createHash('sha256').update(s).digest('hex'),
+  )
+  const url = 'http://127.0.0.1:4173/VolunKit.html'
+  await page.route(url, (r) =>
+    r.fulfill({
+      path: path.join(process.env.VOLUNKIT_UI_BUILD, 'VolunKit.html'),
+      contentType: 'text/html; charset=utf-8',
+    }),
+  )
+  await page.goto(url)
+  await openFile(page, file)
+  await click(page, 'save')
+  await expect(page.locator('dialog')).toContainText('无法接回已暂停的来源端')
+  const saved = await takeDownload(page)
+  expect(saved).toEqual(p)
+  await page.reload()
+  await openFile(page, saved)
+})
+test('two senders and a receiver each use their own links for partial handoff', async ({
+  page: p,
+  browser,
+}) => {
+  const team = await service()
+  const devices = []
+  try {
+    await signIn(p, team)
+    const ctx = { actor: '筹备', now: Date.now() }
+    const project = create(
+      {
+        id: 'supply_web',
+        name: '物资',
+        teamKey: 'supply',
+        team: '互助队',
+        title: '区域支持',
+        color: '#116654',
+        plan: defaults('resources'),
+      },
+      ctx,
+    )
+    const initial = change(
+      project,
+      {
+        type: 'add',
+        batchId: 1,
+        kind: 'demands',
+        source: 'desk',
+        values: {
+          code: 'R01',
+          reference: '受益方代号甲',
+          resource: '饮用水',
+          quantity: '100',
+          area: '东线',
+        },
+      },
+      ctx,
+    )
+    await openFile(p, initial)
+    const links = []
+    for (const actor of ['发出甲', '发出乙', '接收岗'])
+      links.push(await invite(p, 'worker', actor, '东线'))
+    const move = async (index, action, amount, to) => {
+      const device = await browser.newPage({ viewport: { width: 375, height: 800 } })
+      devices.push(device)
+      await device.goto(links[index])
+      await expect(device.locator('main')).not.toContainText('受益方代号甲')
+      await click(device, 'split')
+      await field(device, 'action').selectOption(action)
+      if (to) await field(device, 'to').fill(to)
+      await field(device, 'quantity').fill(String(amount))
+      await submit(device)
+      await expect(device.locator('dialog')).toBeHidden()
+      return device
+    }
+    const first = await move(0, 'pledge', 60)
+    await move(1, 'pledge', 40)
+    await click(first, 'refresh')
+    await click(first, 'split')
+    await field(first, 'action').selectOption('ship')
+    await field(first, 'to').fill('接收岗')
+    await field(first, 'quantity').fill('40')
+    await submit(first)
+    await expect(first.locator('main')).toContainText('在途 40')
+    const receiver = await move(2, 'receive', 35)
+    await expect(receiver.locator('main')).toContainText('在途 5 · 已收 35')
+    await expect(receiver.locator('main')).not.toContainText('受益方代号甲')
+    await click(p, 'refresh')
+    await click(p, 'save')
+    const file = restore(await takeDownload(p))
+    expect(inspect(file.batches[0]).ready[0].split.unreceived).toBe(65)
+  } finally {
+    for (const d of devices) await d.close()
     await team.close()
   }
 })

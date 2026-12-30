@@ -5,6 +5,7 @@
       <view class="title">核对迁入 · 来自{{preview.from}}</view>
       <view class="copy space">{{preview.team}} · {{preview.title}} · 第 {{preview.revision}} 版</view>
       <view class="tiny">项目编号 {{preview.id}}</view>
+      <view wx:if="{{preview.temporary}}" class="tiny">预览文件仅供当前管理员接收，10 分钟内有效。超时请重新选择。</view>
       <block wx:if="{{preview.idCode}}">
         <view class="tiny">交接编号 {{preview.idCode}}</view>
         <view class="tiny">文件校验通过 · SHA-256 {{preview.hash}}</view>
@@ -16,6 +17,7 @@
         <view class="copy">{{item.name}} · {{item.ready}} / {{item.total}} 有效</view>
         <view class="sub">用量 {{item.units}} · 待核对 {{item.issues}} · 候补 {{item.waiting}} · 完成 {{item.done}} · 异常 {{item.open}} · 核定 {{item.minutes}} 分钟</view>
         <view class="sub">已排除 {{item.excluded}} · 已分工 {{item.assigned}} · 志愿者记录 {{item.volunteers}} · 班次 {{item.shifts}} · 已签到 {{item.checkins}} 人次</view>
+        <view class="sub" wx:if="{{item.split}}">分批需求 {{item.split.target}} · 承诺 {{item.split.pledged}} · 待认领 {{item.split.unclaimed}} · 待发 {{item.split.unshipped}} · 在途 {{item.split.inTransit}} · 实收 {{item.split.received}} · 尚未实收 {{item.split.unreceived}}</view>
       </view>
       <button class="btn space" bindtap="receive" disabled="{{busy}}">已核实来源，确认迁入</button>
       <button class="soft gap" bindtap="cancelPreview">取消</button>
@@ -31,9 +33,10 @@
         <picker range="{{workspace.batches}}" range-key="name" bindchange="pickBatch">{{batch.name}} · 切换批次 ›</picker>
         <view class="count space">{{batch.units}} {{batch.unit}}</view>
         <view class="sub">{{batch.done}} / {{batch.ready}} 已完成 · {{batch.issues}} 待核对 · {{batch.waiting}} 候补</view>
+        <view class="sub gap" wx:if="{{batch.split}}">分批需求 {{batch.split.target}} · 待认领 {{batch.split.unclaimed}} · 待发 {{batch.split.unshipped}} · 在途 {{batch.split.inTransit}} · 实收 {{batch.split.received}} · 尚未实收 {{batch.split.unreceived}}</view>
         <button class="soft space" bindtap="backup">导出完整项目 · 第 {{batch.revision}} 版</button>
         <view class="sub gap" wx:if="{{workspace.storage}}">协作项目 {{workspace.storage.projectKiB}} / {{workspace.storage.projectLimitKiB}} KiB · 主文档 {{workspace.storage.usedKiB}} / {{workspace.storage.limitKiB}} KiB</view>
-        <view class="warning" wx:if="{{workspace.storage.warning}}">容量已超过 70%，请提前备份和迁移。</view>
+        <view class="warning" wx:if="{{workspace.storage.warning}}">{{workspace.storage.reserved ? '已预留收尾空间，暂停新活动、申请和报名。' : '容量达到 70%，请提前备份和迁移。'}}</view>
         <view class="tiny gap" wx:if="{{workspace.previous}}">已接收 {{workspace.previous.id}}</view>
         <view wx:if="{{workspace.undo}}" class="space">
           <view class="sub">首次授权、迁出或修改前，可撤回本次迁入。</view>
@@ -60,7 +63,7 @@
       <view class="sub gap">每次授权对应一个批次和一类工作。请先核对完整成员标识。</view>
       <picker range="{{workspace.members}}" range-key="name" bindchange="pickMember">{{member.name||'选择成员'}} ›</picker>
       <view wx:if="{{member}}" class="tiny">{{member.id}}</view>
-      <picker range="{{workspace.permissions}}" range-key="name" bindchange="pickPermission">{{permission.name}} ›</picker>
+      <picker range="{{permissions}}" range-key="name" bindchange="pickPermission">{{permission.name}} ›</picker>
       <picker wx:if="{{permission.id==='worker'}}" range="{{batch.areas}}" bindchange="pickArea">{{area||'选择分组'}} ›</picker>
       <view class="sub space">有效小时 · 最长 8760 小时</view>
       <input type="number" value="{{hours}}" maxlength="4" bindinput="duration" placeholder="有效小时"/>
@@ -99,11 +102,19 @@
       </view>
     </view>
   </block>
+  <view class="panel" wx:elif="{{workspace.role==='leader'||workspace.role==='publisher'}}">
+    <view class="title">{{workspace.name}} · {{workspace.actor}}</view>
+    <view class="copy space">自主登记 · {{workspace.opening.open?'已开放':workspace.opening.reason}}</view>
+    <view class="sub">已排 {{workspace.opening.assigned}} 人次 · 最低 {{workspace.opening.minimum}} 人次 · 逐班缺口 {{workspace.opening.missing}} 人次</view>
+    <view class="sub">{{workspace.from||'即日起'}} 至 {{workspace.until||'另行通知'}}（北京时间）</view>
+    <button class="btn space" wx:if="{{workspace.opening.next===workspace.role}}" bindtap="confirmOpening" disabled="{{busy}}">{{workspace.role==='leader'?'领队确认排班':'转发人启用登记'}}</button>
+  </view>
   <block wx:elif="{{workspace.role==='observer'}}">
     <view class="panel">
       <view class="title">{{workspace.name}} · 仅看汇总</view>
       <view class="count">{{workspace.totals.done}} / {{workspace.totals.ready}} 已完成</view>
       <view class="sub">有效用量 {{workspace.totals.units}} {{workspace.unit}} · 待核对 {{workspace.totals.issues}} · 候补 {{workspace.totals.waiting}} · 核定 {{workspace.totals.minutes}} 分钟</view>
+      <view class="sub" wx:if="{{workspace.totals.split}}">分批需求 {{workspace.totals.split.target}} · 待认领 {{workspace.totals.split.unclaimed}} · 待发 {{workspace.totals.split.unshipped}} · 在途 {{workspace.totals.split.inTransit}} · 实收 {{workspace.totals.split.received}} · 尚未实收 {{workspace.totals.split.unreceived}}</view>
     </view>
   </block>
   <block wx:elif="{{workspace.role==='planner'||workspace.role==='reviewer'}}">
@@ -114,8 +125,11 @@
       <view class="title">{{item.name}} · {{item.code}}</view>
       <view class="copy">{{item.start}} · {{item.role}}</view>
       <view wx:if="{{item.time}}" class="sub">{{item.time}} 签到</view>
-      <button wx:if="{{workspace.role==='planner'&&!item.checkedAt}}" class="btn space" data-index="{{index}}" bindtap="attendance" disabled="{{busy}}">登记签到</button>
-      <block wx:if="{{workspace.role==='reviewer'}}">
+      <view wx:if="{{item.attendance.method==='paper'}}" class="sub">{{item.attendance.by}} 于 {{item.recorded}} 补录 · {{item.attendance.reason}}</view>
+      <view wx:if="{{item.imported}}" class="sub">请在原活动办理</view>
+      <button wx:if="{{!item.imported && workspace.role==='planner'&&!item.checkedAt}}" class="btn space" data-index="{{index}}" bindtap="attendance" disabled="{{busy}}">登记签到</button>
+      <button wx:if="{{!item.imported && workspace.role==='planner'&&!item.checkedAt}}" class="soft space" data-index="{{index}}" data-paper="yes" bindtap="attendance" disabled="{{busy}}">纸质补录</button>
+      <block wx:if="{{workspace.role==='reviewer' && !item.imported}}">
         <view wx:if="{{item.minutes}}" class="tag">已核定 {{item.minutes}} 分钟</view>
         <button wx:else class="btn space" data-index="{{index}}" bindtap="attendance" disabled="{{busy}}">核定分钟</button>
       </block>
@@ -131,13 +145,24 @@
         <view class="copy space">{{item.code}} · {{item.reference}} {{item.method}}</view>
         <view class="sub">通知 {{item.notify||'现场核对'}} · 确认 {{item.confirmer||'现场核对'}}</view>
         <view class="copy" wx:if="{{item.note}}">{{item.note}}</view>
-        <view class="actions" wx:if="{{item.stage!=='done'}}">
+        <view class="actions" wx:if="{{item.stage!=='done'&&!item.split}}">
           <button wx:if="{{item.stage!=='active'}}" class="soft small" data-id="{{item.id}}" data-stage="active" bindtap="task">开始</button>
           <button class="soft small" data-id="{{item.id}}" data-stage="issue" bindtap="task">异常</button>
           <button class="btn small" data-id="{{item.id}}" data-stage="done" bindtap="task">确认完成</button>
         </view>
       </view>
-      <button wx:else class="soft space" data-id="{{item.id}}" data-stage="claim" bindtap="task">认领任务</button>
+      <button wx:elif="{{!item.split}}" class="soft space" data-id="{{item.id}}" data-stage="claim" bindtap="task">认领任务</button>
+      <block wx:if="{{item.split}}">
+        <view class="sub space">已承诺 {{item.split.pledged}} · 待认领 {{item.split.unclaimed}} · 认领待发 {{item.split.unshipped}}</view>
+        <view class="sub">在途 {{item.split.inTransit}} · 已收 {{item.split.received}} · 尚未实收 {{item.split.unreceived}}</view>
+        <view wx:if="{{item.split.available}}" class="copy">本人待发 {{item.split.available}}</view>
+        <view class="actions" wx:if="{{item.split.available}}">
+          <button bindtap="movement" data-type="ship" data-id="{{item.id}}" class="btn small" disabled="{{busy}}">发出</button>
+          <button bindtap="movement" data-type="withdraw" data-id="{{item.id}}" class="soft small" disabled="{{busy}}">撤回未发</button>
+        </view>
+        <button wx:for="{{item.split.incoming}}" wx:for-item="parcel" wx:key="shipment" bindtap="movement" data-type="receive" data-id="{{item.id}}" data-shipment="{{parcel.shipment}}" class="btn space" disabled="{{busy}}">核收 #{{parcel.shipment}} · {{parcel.from}} · 在途 {{parcel.remaining}}</button>
+      </block>
+      <button wx:if="{{item.quantified && item.stage!=='done' && item.stage!=='issue' && (!item.split||item.split.unclaimed)}}" bindtap="movement" data-type="pledge" data-id="{{item.id}}" class="soft space" disabled="{{busy}}">分批承诺</button>
     </view>
   </block>
   <view wx:if="{{workspace&&workspace.role!=='admin'}}" class="panel">

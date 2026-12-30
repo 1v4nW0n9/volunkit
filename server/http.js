@@ -2,7 +2,53 @@ const http = require('node:http')
 const { RuleError, ensure } = require('../core/validate')
 const { LIMIT } = require('../core/work/transfer')
 
-function webServer(store, html, publicOrigin) {
+const { diagnostic } = require('../core/diagnostics')
+const { ops } = require('./store')
+
+function readBody(req, limit, timeout) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let bytes = 0,
+      finished = false
+    const timer = setTimeout(
+      () => complete(new RuleError('TIMEOUT', '上传超时，请先刷新核对进度')),
+      timeout,
+    )
+    const aborted = () => complete(new RuleError('ABORTED', '请求已中断'))
+    function complete(error) {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      req.off('data', read)
+      if (error) {
+        reject(error)
+        return
+      }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes))
+        resolve(JSON.parse(text))
+      } catch {
+        reject(new RuleError('INPUT', '请检查数据格式'))
+      }
+    }
+    function read(part) {
+      bytes += part.length
+      if (bytes > limit) return complete(new RuleError('SIZE', '请求过大'))
+      chunks.push(part)
+    }
+    req
+      .once('error', aborted)
+      .once('aborted', aborted)
+      .once('end', () => complete())
+      .on('data', read)
+  })
+}
+function webServer(
+  store,
+  html,
+  publicOrigin,
+  { log = console.error, bodyTimeout = 30000, uploadTimeout = 120000 } = {},
+) {
   const origin = new URL(publicOrigin)
   ensure(
     origin.origin === publicOrigin &&
@@ -12,7 +58,13 @@ function webServer(store, html, publicOrigin) {
     '请输入 HTTPS 根域名，本机测试可使用 http://127.0.0.1 加端口',
   )
   const server = http.createServer(async (req, res) => {
+    let operation
     const send = (status, value, contentType = 'application/json; charset=utf-8') => {
+      if (res.destroyed || res.writableEnded) return
+      if (!req.complete) {
+        res.shouldKeepAlive = false
+        req.resume()
+      }
       res.writeHead(status, {
         'Content-Type': contentType,
         'Cache-Control': 'no-store',
@@ -39,34 +91,37 @@ function webServer(store, html, publicOrigin) {
       const role = store.role(key)
       ensure(
         /^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''),
-        'INPUT',
+        'MEDIA',
         '请使用 JSON 请求',
       )
-      const limit = ['admin', 'desk', 'planner'].includes(role) ? LIMIT + 4096 : 16 * 1024
+      const upload = ['admin', 'desk', 'planner'].includes(role)
+      const limit = upload ? LIMIT + 4096 : 16 * 1024
       ensure(
         !req.headers['content-length'] || Number(req.headers['content-length']) <= limit,
         'SIZE',
         '请求过大',
       )
-      let bytes = 0
-      const chunks = []
-      for await (const part of req) {
-        bytes += part.length
-        ensure(bytes <= limit, 'SIZE', '请求过大')
-        chunks.push(part)
-      }
-      let input
-      try {
-        input = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      } catch {
-        throw new RuleError('INPUT', '请检查数据格式')
-      }
+      const input = await readBody(req, limit, upload ? uploadTimeout : bodyTimeout)
+      if (!req.complete || res.destroyed) return
+      operation = input?.op
       return send(200, { ok: true, ...store.operate(key, input) })
     } catch (error) {
       if (error instanceof RuleError) {
         const code = error.code
+        if (code === 'ABORTED') return
         return send(
-          { AUTH: 401, ACCESS: 403, ORIGIN: 403, STALE: 409, FROZEN: 409, SIZE: 413 }[code] || 400,
+          {
+            AUTH: 401,
+            ACCESS: 403,
+            ORIGIN: 403,
+            STALE: 409,
+            FROZEN: 409,
+            SIZE: 413,
+            MEDIA: 415,
+            TIMEOUT: 408,
+            RATE: 429,
+            INTAKE_LIMIT: 429,
+          }[code] || 400,
           {
             ok: false,
             code,
@@ -74,10 +129,11 @@ function webServer(store, html, publicOrigin) {
           },
         )
       }
+      diagnostic(log, error, operation, ops, 'SERVER')
       return send(500, { ok: false, code: 'SERVER', message: '服务无法完成本次操作，请先刷新核对' })
     }
   })
-  server.requestTimeout = 30000
+  server.requestTimeout = Math.max(bodyTimeout, uploadTimeout, 15000) + 5000
   server.headersTimeout = 15000
   return server
 }

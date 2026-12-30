@@ -3,6 +3,7 @@ const app = getApp()
 
 Page({
   ...pageBase(),
+  ...require('./archive'),
   onLoad() {
     const nav = app.site.config.team.navigation
     this.setData({
@@ -11,26 +12,41 @@ Page({
       tabs: Object.keys(nav).map((key) => ({ key, label: nav[key] })),
     })
   },
-  onView(view) {
-    this.filterEvents(view, this.data.filter)
+  screen() {
+    const p = this.data.view?.paging
+    return {
+      kind: 'home',
+      filter: this.data.filter,
+      events: p?.events?.page || 0,
+      messages: p?.messages?.page || 0,
+      records: p?.records?.page || 0,
+    }
   },
-  filterEvents(view, filter) {
-    const events = view.events.filter(
-      (e) => filter === 'all' || (filter === 'mine' ? e.enrolled || e.own : e.task),
-    )
-    this.setData({ events, filter })
+  onView(view) {
+    this.clearArchive()
+    this.setData({ events: view.events, filter: view.filter })
   },
   filterList(event) {
-    this.filterEvents(this.data.view, event.currentTarget.dataset.key)
+    return app.run(this, {
+      type: 'view',
+      screen: { ...this.screen(), filter: event.currentTarget.dataset.key, events: 0 },
+    })
+  },
+  async turnPage(event) {
+    const { list, page } = event.currentTarget.dataset
+    const result = await app.run(this, {
+      type: 'view',
+      screen: { ...this.screen(), [list]: Number(page) },
+    })
+    if (result) wx.pageScrollTo({ scrollTop: 0, duration: 0 })
   },
   tab(event) {
+    this.clearArchive()
     this.setData({ tab: event.currentTarget.dataset.key })
     wx.pageScrollTo({ scrollTop: 0, duration: 0 })
   },
   openEvent(event) {
     const id = event.currentTarget.dataset.id
-    if (!this.data.view.events.some((e) => e.id === id))
-      return wx.showToast({ title: '活动已关闭或不可见', icon: 'none' })
     wx.navigateTo({ url: '/pages/event/index?id=' + id })
   },
   create() {
@@ -58,6 +74,17 @@ Page({
     app.api.reset()
     this.setData({ tab: 'events', filter: 'all' })
     return this.refresh()
+  },
+  async maintain() {
+    if (
+      await ask(
+        '整理活动记录',
+        '汇总超过 24 小时的操作记录，保留每人最近 20 条、全队最多 200 条已读消息。保留未读通知和全部工时。请先备份云端数据。',
+        '整理',
+      )
+    ) {
+      return app.run(this, { type: 'maintain' }, '已整理活动记录')
+    }
   },
   async report() {
     if (typeof wx.shareFileMessage !== 'function')

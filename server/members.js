@@ -3,8 +3,10 @@
 const { randomBytes, createHash, timingSafeEqual } = require('node:crypto')
 const { ensure, keys, integer } = require('../core/validate')
 const { label } = require('../core/service')
+const { MAX_INTAKE } = require('./intake')
 const { normalize } = require('../core/work/plan')
-const { grantScope, roles } = require('../core/work/access')
+const { involved } = require('../core/work/fulfillment')
+const { grantScope, roles, personal } = require('../core/work/access')
 
 const random = () => randomBytes(32).toString('base64url')
 const hash = (value) => createHash('sha256').update(value).digest()
@@ -50,6 +52,11 @@ function registry(db, adminKey) {
       : db.prepare('SELECT * FROM links WHERE digest=? AND enabled=1 AND expires>?').get(digest, now)
     ensure(link && (!session || timingSafeEqual(session.binding, link.digest)), 'AUTH', denied)
     const grant = parse(link)
+    ensure(
+      !personal.includes(grant.role) || grant.kind !== 'link',
+      'AUTH',
+      '该岗位需使用个人成员邀请，请联系管理员',
+    )
     return { ...grant, digest, auth: session ? 'session' : grant.kind === 'member' ? 'key' : grant.kind }
   }
   function list(now) {
@@ -104,17 +111,17 @@ function registry(db, adminKey) {
     return [g.actor, roles[g.role], '批次 ' + g.batchId, g.area].filter(Boolean).join(' · ')
   }
   function issue(project, input, now) {
-    keys(input, ['role', 'batchId', 'area', 'actor', 'hours', 'days', 'member', 'bind'], '协作授权')
+    keys(
+      input,
+      ['role', 'batchId', 'area', 'actor', 'hours', 'days', 'member', 'bind', 'intakeLimit'],
+      '协作授权',
+    )
     const scope = grantScope(project, input.role, input.batchId, input.area)
     const actor = label(input.actor, '值班代号', 32)
     const hours = integer(input.hours, '有效小时', 1, 168)
     const teammate = input.member === true
     ensure(!teammate || scope.role !== 'intake', 'ACCESS', '自主登记请使用公开登记链接')
-    ensure(
-      teammate || !['planner', 'reviewer'].includes(scope.role),
-      'ACCESS',
-      '排班与核定需要个人成员身份',
-    )
+    ensure(teammate || !personal.includes(scope.role), 'ACCESS', '请为此岗位发放个人成员邀请')
     const expires = now + hours * hour
     const links = list(now)
     ensure(links.length < 200, 'LIMIT', '同时生效的入口最多 200 个')
@@ -130,7 +137,7 @@ function registry(db, adminKey) {
         .all()
         .some((row) => used(parse(row))) ||
       project.batches.some((b) =>
-        b.demands.some((row) => normalize(row.task.owner) === normalize(actor)),
+        b.demands.some((row) => involved(row, actor) || normalize(row.task.owner) === normalize(actor)),
       )
     ensure(
       !inherited || input.bind === true,
@@ -141,6 +148,9 @@ function registry(db, adminKey) {
       ...scope,
       actor,
       kind: teammate ? 'invite' : 'link',
+      ...(scope.role === 'intake'
+        ? { intakeLimit: integer(input.intakeLimit ?? MAX_INTAKE, '入口总量', 1, MAX_INTAKE) }
+        : {}),
       ...(teammate ? { days: integer(input.days, '成员有效天数', 1, 365) } : {}),
     }
     const secret = random()

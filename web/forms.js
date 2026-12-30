@@ -163,6 +163,64 @@ function enter(type, e, id, run) {
         '退回修改',
         (v) => run('review', { accept: false, reason: v.reason }, '已退回'),
       )
+    case 'substitute':
+      return form(
+        '替换 ' + person.name,
+        html`<label class="field full">替补人员<select name="userId" required><option value="">选择合格成员</option>${e.substitutes.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>${field('reason', '替补原因')}${note('保留原始报名和出勤。请替补成员本人签到。')}`,
+        '确认替补',
+        (v) => run(type, { out: id, userId: v.userId, reason: v.reason }),
+      )
+    case 'openPaper':
+    case 'beginPaper':
+      return form(
+        type === 'openPaper' ? '事后核对纸质签到表' : '补录实际开场',
+        html`${note(type === 'openPaper' ? '锁定原名单，关闭待审岗位申请，仅按纸质记录补录。' : '系统按当时已到岗的合格人员核对最低要求。补录后可登记结果和核时。')}
+        ${type === 'beginPaper' && field('actual', '实际开场（北京时间 YYYY-MM-DD HH:mm）')}
+        ${field('reason', '补录原因与依据')}`,
+        '确认补录',
+        (v) => run(type, v),
+      )
+    case 'backfill':
+      return form(
+        '补录 ' + person.name + ' 的签到',
+        html`${field('actual', '实际到场（北京时间 YYYY-MM-DD HH:mm）', e.can.beginPaper || e.onPaper || e.stage === 'closed' ? '' : localTime(Date.now()))}${field('reason', '补录原因与依据', '', 'text', html`maxlength="80"`)}${note('请对照纸质签到表。演示可用当前时间。')}`,
+        '确认补录',
+        (v) => run(type, { userId: id, actual: v.actual, reason: v.reason }),
+      )
+    case 'delay':
+      return form(
+        '延迟开场',
+        html`${field('until', '新开场时间', e.delayedTo || e.start)}${field('reason', '延迟原因')}${note('预定结束时间不变。将通知已报名人员。')}`,
+        '确认延迟',
+        (v) => run(type, { until: v.until, reason: v.reason }),
+      )
+    case 'abort':
+      return form(
+        '中止活动',
+        html`${field('reason', '中止原因')}${note('结束本次活动并通知参与者。已有记录保留，仍可核定工时。')}`,
+        '确认中止',
+        (v) => run(type, { reason: v.reason }),
+      )
+    case 'offerHandoff':
+    case 'takeover':
+      return form(
+        type === 'offerHandoff' ? '申请交接' : '应急接管',
+        html`<label class="field full">接任负责人<select name="userId" required><option value="">请选择成员</option>${e.successors.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>
+        ${field('reason', '移交原因', '', 'text', html`maxlength="120"`)}
+        ${note('原邀请或签到码失效，按本场规则重新开放或开码。已有预约和出勤保留，操作将留痕。')}`,
+        type === 'offerHandoff' ? '提交审批' : '确认移交',
+        (v) =>
+          run(
+            type,
+            {
+              userId: v.userId,
+              ...(type === 'takeover' ? { previous: e.ownerId } : {}),
+              ownerVersion: e.ownerVersion,
+              reason: v.reason,
+            },
+            type === 'offerHandoff' ? '已提交' : '已移交负责人',
+          ),
+      )
     case 'cancel':
       return form(
         '取消整场活动',
@@ -203,4 +261,4 @@ function enter(type, e, id, run) {
       )
   }
 }
-module.exports = { enter, member }
+module.exports = { enter, member, form, field }

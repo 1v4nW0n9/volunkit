@@ -18,6 +18,17 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 test('the checked-in launcher matches the examples-only build, has no external assets and retains the MIT notices', () => {
   assert.equal(digest(file), digest(sampleBuild()), '请运行 npm run kit 更新样例入口')
+  const external = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      'process.stdout.write(require(process.argv[1]).sampleBuild())',
+      require.resolve('../tools/kit'),
+    ],
+    { cwd: os.tmpdir(), maxBuffer: 3 * 1024 * 1024 },
+  )
+  assert.equal(external.status, 0, String(external.error || external.stderr))
+  assert.equal(digest(external.stdout), digest(file), '离线发布文件不应包含调用目录')
   assert.ok(file.length < 2 * 1024 * 1024)
   assert.ok(html.includes('Arjun Barrett') && html.includes('Permission is hereby granted'))
   assert.ok(!/<script[^>]+src=|<link[^>]+href=/i.test(html))
@@ -75,6 +86,23 @@ test('browser ZIP with custom pictures compiles and passes local checks, mismatc
     return result.checks.filter((row) => !row.passed)
   }
   assert.deepEqual(check(true), [])
+  const { emptyState } = require('../core/engine')
+  const source = path.join(dir, 'private.jsonl')
+  const main = { _id: 'deployment', appId, state: emptyState(config.team.key) }
+  const verifyBackup = (record, ok) => {
+    fs.writeFileSync(source, JSON.stringify(record))
+    const r = spawnSync(process.execPath, ['check-backup.cjs', source], {
+      encoding: 'utf8',
+      cwd: dir,
+      env: {},
+    })
+    assert.equal(r.status, ok ? 0 : 1, r.stderr)
+    if (ok) assert.equal(JSON.parse(r.stdout).checkedDocuments, 1)
+    for (const secret of [appId, envId, 'wrong-team']) assert.ok(!(r.stdout + r.stderr).includes(secret))
+    assert.equal(fs.readFileSync(source, 'utf8'), JSON.stringify(record))
+  }
+  verifyBackup(main, true)
+  verifyBackup({ ...main, state: { ...main.state, teamKey: 'wrong-team' } }, false)
   packed.config.team.brand.team = '另一个团队'
   fs.writeFileSync(path.join(dir, deployment), JSON.stringify(packed))
   assert.equal(check(false).length, 1)

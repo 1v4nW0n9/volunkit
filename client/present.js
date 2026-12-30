@@ -1,3 +1,4 @@
+const { staffActions, needsAction } = require('../core/activity-card')
 const { localTime } = require('../core/validate')
 
 function hours(minutes) {
@@ -30,8 +31,9 @@ function badge(e, terms) {
     return {
       pending: '待审批',
       returned: '待修改',
-      running: '签到中',
-      closed: '已结束',
+      checkin: '签到中',
+      running: e.onPaper ? '事后核对' : '进行中',
+      closed: e.interrupted ? '已中止' : '已结束',
       cancelled: '已取消',
     }[e.stage]
   if (e.myBooking) return '已预约'
@@ -146,26 +148,44 @@ function eventInfo(e, site) {
     : ''
   const roster = (e.roster || []).map((row) => {
     const checked = row.checkedAt !== null
+    const detail =
+      row.status === 'replaced'
+        ? '已替补 · ' + row.reason
+        : row.unfit || (row.substitute ? '替补到岗' : '')
     return {
       ...row,
-      detail: row.outcome
-        ? row.outcome.minutes
-          ? row.outcome.minutes + ' 分钟'
-          : '已授予资质'
-        : checked
-          ? localTime(row.checkedAt).slice(11) + ' 签到'
-          : row.status === 'pending'
-            ? '待审核'
-            : '已确认',
-      decide: e.own && row.status === 'pending' && e.status.live,
-      settle: e.own && checked && !row.outcome && e.hourPolicy === 'approved_minutes',
-      grant: e.own && checked && !row.outcome && !!e.grantName,
+      detail: [
+        detail,
+        row.outcome
+          ? row.outcome.minutes
+            ? row.outcome.minutes + ' 分钟'
+            : '已授予资质'
+          : checked
+            ? localTime(row.checkedAt).slice(11) + ' 签到'
+            : row.status === 'pending'
+              ? '待审核'
+              : row.status === 'replaced'
+                ? ''
+                : '已确认',
+        row.amendment
+          ? '补录于 ' + localTime(row.amendment.recordedAt) + ' · ' + row.amendment.reason
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      replace: e.can.substitute && row.status === 'confirmed' && (!checked || !!row.unfit),
+      backfill: e.can.backfill && !checked && row.status === 'confirmed' && !row.unfit,
+      ...staffActions(e, row),
     }
   })
   const actionCount = roster.filter((p) => p.decide || p.settle || p.grant).length
   return {
     ...e,
     ...dates,
+    onsiteLabel:
+      staff && ['checkin', 'running', 'closed'].includes(e.stage)
+        ? `原报名 ${staff.registered} 人 · 可上岗 ${staff.confirmed} 人 · 已签到 ${staff.arrived} 人，其中合格 ${staff.checked} 人`
+        : '',
     roster,
     actionCount,
     unit,
@@ -190,19 +210,24 @@ function eventInfo(e, site) {
         ? '可约儿童 ' + audience.remaining + ' 人'
         : '剩余 ' + audience.remaining + ' 人'
       : '',
+    kickoffNote: e.can.beginPaper
+      ? '已过计划结束时间。请先补齐纸质签到，再按记录核对实际开场。未举办请取消。'
+      : e.stage === 'checkin'
+        ? e.beginReason ||
+          (e.grantName
+            ? '正式开场后，才可在名单中确认培训结果。'
+            : e.hourPolicy === 'approved_minutes'
+              ? '正式开场后为已签到人员核定时长。'
+              : '请核对人员后正式开场。')
+        : '',
     hourText:
       e.hourPolicy === 'approved_minutes'
-        ? '签到后核定实际服务时长'
+        ? '正式开场后为已签到人员核定时长'
         : e.grantName
           ? '培训后可授予「' + e.grantName + '」'
           : '仅记录出勤',
-    task:
-      e.can.confirm ||
-      e.can.review ||
-      e.can.resubmit ||
-      e.can.checkin ||
-      actionCount > 0 ||
-      (e.own && e.urgent),
+    task: needsAction(e, actionCount > 0),
+    archived: ['closed', 'cancelled'].includes(e.stage),
     enrolled: !!e.myParticipation || !!e.myBooking,
   }
 }
@@ -233,7 +258,16 @@ function describe(m, team) {
 function present(view, site) {
   const { team } = site.config
   const me = describe(view.me, team)
-  const events = view.events.map((e) => eventInfo(e, site))
+  const events = view.events.map((e) =>
+    view.paging?.events
+      ? {
+          ...e,
+          badge: badge(e, team.terms),
+          when: dateInfo(e.start, e.end).when,
+          cover: site.images[e.art] || site.images[team.brand.cover],
+        }
+      : eventInfo(e, site),
+  )
   const members = (view.members || []).map((m) => describe(m, team))
   return {
     ...view,
@@ -241,9 +275,10 @@ function present(view, site) {
     events,
     members,
     hours: hours(view.totalMinutes),
-    enrolled: events.filter((e) => e.enrolled).length,
-    tasks: events.filter((e) => e.task).length,
-    applications: members.filter((m) => m.status === 'applying').length,
+    currentCount: view.currentCount ?? events.filter((e) => !e.archived).length,
+    enrolled: view.enrolled ?? events.filter((e) => e.enrolled).length,
+    tasks: view.tasks ?? events.filter((e) => e.task).length,
+    applications: view.applications ?? members.filter((m) => m.status === 'applying').length,
     records: view.records.map((r) => ({ ...r, hours: hours(r.minutes) })),
   }
 }

@@ -2,6 +2,8 @@ const { ask, input, pageBase, exportProject } = require('../../ui')
 const app = getApp()
 const modes = { web: '在线协作', offline: '离线工作台', wechat: '微信小程序' }
 const local = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ')
+const permissionsFor = (w, b) =>
+  w.permissions?.filter(({ id }) => b?.dual || !['leader', 'publisher'].includes(id)) || []
 Page({
   ...pageBase(),
   onHide() {
@@ -9,7 +11,7 @@ Page({
   },
   onUnload() {
     this.stopSync()
-    this.pendingFile = null
+    this.discardPreview()
   },
   stopSync() {
     if (this.timer) clearInterval(this.timer)
@@ -20,11 +22,20 @@ Page({
     if (this.timer) return this.stopSync()
     this.setData({ sync: true })
     this.timer = setInterval(() => {
-      if (!this.sending) this.refresh()
+      if (!this.sending && !this.pendingFile) this.refresh()
     }, 15000)
   },
   async send(cmd) {
-    const reply = await app.run(this, cmd)
+    const binding = cmd.type === 'workspaceGrant' && !cmd.bind
+    const reply = await app.run(this, cmd, '', binding ? ['BIND'] : ['BUSY'])
+    if (reply?.code === 'BUSY') {
+      if (!this.timer) app.error(this, reply.message)
+      return
+    }
+    if (binding && reply?.code === 'BIND') {
+      if (await ask('接续已有代号', reply.message, '确认接续')) return this.send({ ...cmd, bind: true })
+      return
+    }
     if (!reply?.workspace) {
       if (!this.sending) {
         this.stopSync()
@@ -37,7 +48,7 @@ Page({
           dispatch: null,
           error: '请下拉刷新核对当前权限与任务进度',
         })
-        this.pendingFile = null
+        this.discardPreview()
       }
       return
     }
@@ -45,15 +56,22 @@ Page({
     if (workspace.grants)
       for (const g of workspace.grants) g.until = g.expires ? local(g.expires) : '未设期限'
     if (workspace.events) for (const e of workspace.events) e.time = local(e.at)
-    if (workspace.rows) for (const r of workspace.rows) if (r.checkedAt) r.time = local(r.checkedAt)
+    if (workspace.rows)
+      for (const r of workspace.rows)
+        if (r.checkedAt) {
+          r.time = local(r.checkedAt)
+          if (r.attendance) r.recorded = local(r.attendance.recordedAt)
+        }
     if (workspace.pending) workspace.pending.label = modes[workspace.pending.to]
-    this.pendingFile = null
+    if (cmd.type === 'workspaceInstall') this.pendingFile = null
+    else this.discardPreview()
     const index = Math.max(0, workspace.batches?.findIndex((b) => b.id === this.data.batch?.id) || 0)
     this.setData({
       workspace,
       error: '',
       preview: null,
       dispatch: null,
+      permissions: permissionsFor(workspace, workspace.batches?.[index]),
       permission: workspace.permissions?.[0] || null,
       hours: '168',
       until: workspace.expires ? local(workspace.expires) : '',
@@ -75,6 +93,11 @@ Page({
   pickBatch(e) {
     this.setData({
       batch: this.data.workspace.batches[Number(e.detail.value)],
+      permissions: permissionsFor(
+        this.data.workspace,
+        this.data.workspace.batches[Number(e.detail.value)],
+      ),
+      permission: this.data.workspace.permissions[0],
       area: '',
       dispatch: null,
     })
@@ -123,7 +146,7 @@ Page({
     this.setData({ area: this.data.batch.areas[Number(e.detail.value)] })
   },
   pickPermission(e) {
-    this.setData({ permission: this.data.workspace.permissions[Number(e.detail.value)] })
+    this.setData({ permission: this.data.permissions[Number(e.detail.value)] })
   },
   duration(e) {
     this.setData({ hours: e.detail.value })
@@ -151,8 +174,7 @@ Page({
           area +
           ' · ' +
           hours +
-          ' 小时。将替换原权限。请确认本人身份' +
-          (worker ? '，接续该代号在本组的任务。' : '。'),
+          ' 小时。将替换原权限，请确认本人身份。',
       )
     )
       return this.send({
@@ -164,16 +186,15 @@ Page({
         actor,
         role: permission.id,
         hours,
-        bind: true,
+        revision: batch.revision,
       })
   },
   async revoke(e) {
     const { accessVersion } = this.data.workspace
     if (await ask('撤销权限', '已完成的记录会保留。'))
       return this.send({
-        type: 'workspaceGrant',
+        type: 'workspaceRevoke',
         userId: e.currentTarget.dataset.id,
-        area: '',
         accessVersion,
       })
   },
@@ -183,11 +204,12 @@ Page({
     this.cancelPreview()
     const result = await app.run(this, { type: 'workspacePreview', project })
     if (!result?.manifest) return
-    this.pendingFile = project
+    this.pendingFile = result.ticket ? { ticket: result.ticket } : { project }
     const { manifest, last, previous } = result
     this.setData({
       preview: {
         ...manifest,
+        temporary: !!result.ticket,
         previous: previous ? { revision: previous.revision, ...previous.totals } : null,
         from: last ? modes[last.from] : '项目备份',
         idCode: last?.id || '',
@@ -195,20 +217,25 @@ Page({
       },
     })
   },
-  cancelPreview() {
+  discardPreview() {
+    const ticket = this.pendingFile?.ticket
+    if (ticket) app.api.discardPreview(ticket)
     this.pendingFile = null
+  },
+  cancelPreview() {
+    this.discardPreview()
     this.setData({ preview: null })
   },
   async receive() {
-    const project = this.pendingFile
+    const pending = this.pendingFile
     if (
-      project &&
+      pending &&
       (await ask(
         '确认接收',
         '已核对交接人、项目编号和各批次总数，原端已停写并留有备份。迁入后需重新授权。',
       ))
     )
-      return this.send({ type: 'workspaceInstall', project })
+      return this.send({ type: 'workspaceInstall', ...pending })
   },
   async undo() {
     const key = this.data.workspace.undo
@@ -266,12 +293,35 @@ Page({
   backup() {
     return exportProject(this, { type: 'workspaceExport' })
   },
+  async confirmOpening() {
+    const w = this.data.workspace
+    if (
+      await ask(
+        w.role === 'leader' ? '领队确认排班' : '转发人启用登记',
+        w.name + ' · 请核对班次人手和登记时段。',
+      )
+    ) {
+      return this.send({
+        type: 'workspaceAct',
+        revision: w.revision,
+        epoch: w.epoch,
+        operation: { type: 'confirmOpening', step: w.role },
+      })
+    }
+  },
   async attendance(e) {
     const w = this.data.workspace
     const r = w.rows[Number(e.currentTarget.dataset.index)]
     if (!r) return
     const approve = w.role === 'reviewer'
     const operation = { type: approve ? 'approve' : 'checkin', person: r.person, shiftId: r.shiftId }
+    if (e.currentTarget.dataset.paper === 'yes') {
+      operation.type = 'backfill'
+      operation.actual = await input('实际到场时间（北京时间）', 'YYYY-MM-DD HH:mm', r.start)
+      if (!operation.actual) return
+      operation.reason = await input('核对原始签到表', '请填写补录原因与依据')
+      if (!operation.reason) return
+    }
     if (approve) {
       const minutes = await input('核定服务分钟', '最多 ' + r.maximum + ' 分钟', String(r.maximum))
       if (minutes === null) return
@@ -279,7 +329,7 @@ Page({
     }
     if (
       await ask(
-        approve ? '确认核定' : '确认签到',
+        approve ? '确认核定' : operation.type === 'backfill' ? '确认补录' : '确认签到',
         r.name + ' · ' + r.role + ' · ' + r.start + (approve ? ' · ' + operation.minutes + ' 分钟' : ''),
       )
     )
@@ -289,6 +339,44 @@ Page({
         epoch: w.epoch,
         page: w.page,
         operation,
+      })
+  },
+  async movement(e) {
+    const w = this.data.workspace
+    const { id, type, shipment } = e.currentTarget.dataset
+    const row = w.rows.find((r) => r.id === Number(id))
+    if (!row) return
+    const label = { pledge: '承诺', withdraw: '撤回未发', ship: '发出', receive: '实收' }[type]
+    const entry = { type, id: row.id }
+    let detail = ''
+    if (type === 'receive') {
+      const parcel = row.split.incoming.find((s) => s.shipment === Number(shipment))
+      if (!parcel) return
+      entry.shipment = parcel.shipment
+      detail = ' · #' + parcel.shipment + ' ' + parcel.from + ' → ' + w.actor
+    }
+    if (type === 'ship') {
+      entry.to = await input('接收方代号', '请核对对方的执行人代号')
+      if (!entry.to) return
+      detail = ' · ' + w.actor + ' → ' + entry.to
+    }
+    const value = await input('本次' + label + '数量', '按实际数量登记，须为正整数')
+    if (!value) return
+    entry.quantity = Number(value)
+    if (!Number.isSafeInteger(entry.quantity) || entry.quantity < 1)
+      return app.error(this, '数量须为正整数')
+    if (
+      await ask(
+        '确认' + label,
+        row.resource + ' × ' + entry.quantity + detail + '。分批记录不能整单改派或重置。',
+      )
+    )
+      return this.send({
+        type: 'workspaceAct',
+        revision: w.revision,
+        epoch: w.epoch,
+        page: w.page,
+        operation: entry,
       })
   },
   async task(e) {
@@ -302,7 +390,17 @@ Page({
       operation.note = await input('登记异常', '说明需协调的事项，勿填敏感信息')
       if (operation.note === null) return
     }
-    if (stage === 'done') operation.confirmedBy = row.confirmer
+    if (stage === 'done') {
+      operation.confirmedBy = row.confirmer
+      if (row.quantified) {
+        operation.confirmedBy = await input('实际接收方代号', '请核实后填写', row.confirmer)
+        if (!operation.confirmedBy) return
+        const quantity = await input('整单实收数量', '未收齐请登记异常或分批办理')
+        if (!quantity) return
+        operation.received = Number(quantity)
+        if (operation.received !== row.units) return app.error(this, '尚未收齐，请登记异常或分批办理')
+      }
+    }
     const action = {
       claim: '认领任务',
       active: '开始执行',

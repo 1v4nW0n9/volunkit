@@ -4,11 +4,16 @@ const { DatabaseSync } = require('node:sqlite')
 const { randomBytes, randomInt, timingSafeEqual } = require('node:crypto')
 const { ensure, keys, oneOf, object } = require('../core/validate')
 const { restore } = require('../core/work/portable')
+const { projects } = require('./projects')
+const { delta } = require('../core/work/delta')
+const { reports } = require('../core/work/inspect')
 const { change } = require('../core/work/project')
 const { scopedView, scopedChange } = require('../core/work/access')
 const { effect, checkRevision, WINDOW } = require('../core/work/concurrency')
 const transfer = require('../core/work/transfer')
 const { registry, random, hash } = require('./members')
+const { intakeBudget } = require('./intake')
+const { RuleError } = require('../core/validate')
 const { authorizeHandover } = require('../core/work/dispatch')
 
 const sha256 = (value) => hash(value).toString('hex')
@@ -16,6 +21,10 @@ const manage = ['issue', 'revoke', 'revise', 'reset']
 const moving = ['install', 'preflight', 'pause', 'download', 'resume', 'rollback']
 const ops = ['view', 'sync', 'signin', 'activate', 'logout', 'apply', ...manage, ...moving]
 
+function readJSON(value) {
+  if (typeof value !== 'string') throw new Error('Stored JSON must be text')
+  return JSON.parse(value)
+}
 function store(file, adminKey, clock = Date.now) {
   const db = new DatabaseSync(file)
   db.exec(`
@@ -30,38 +39,43 @@ function store(file, adminKey, clock = Date.now) {
     CREATE TABLE IF NOT EXISTS recent(revision INTEGER PRIMARY KEY, target TEXT NOT NULL);
   `)
   const members = registry(db, adminKey)
-  const fetchProject = () =>
-    JSON.parse(db.prepare('SELECT data FROM workspace WHERE id=1').get()?.data || 'null')
-  const persist = (p) => {
-    if (p) db.prepare('INSERT OR REPLACE INTO workspace VALUES(1,?)').run(JSON.stringify(p))
-    else db.exec('DELETE FROM workspace')
+  const charge = intakeBudget(db)
+  const snapshots = projects(db)
+  const { read: fetchProject, persist } = snapshots
+  function history() {
+    return db
+      .prepare('SELECT target FROM recent ORDER BY revision')
+      .all()
+      .map((row) => readJSON(row.target))
   }
   const saveTravel = (travel, undo = null) =>
     db
       .prepare('UPDATE control SET travel=?,undo=?')
       .run(JSON.stringify({ ...travel, since: version() + 1 }), undo)
-  const version = () => db.prepare('SELECT cursor FROM control').get().cursor
+  const version = () => Number(db.prepare('SELECT cursor FROM control').get().cursor)
   const permissionsChanged = () =>
     db.exec("UPDATE control SET travel=json_set(travel,'$.accessSince',cursor+1)")
   const activate = () => db.exec('UPDATE control SET undo=NULL WHERE undo IS NOT NULL')
   const travelState = () => {
     const row = db.prepare('SELECT travel,undo IS NOT NULL AS canUndo FROM control').get()
-    return { ...JSON.parse(row.travel), canUndo: !!row.canUndo }
+    return { ...readJSON(row.travel), canUndo: !!row.canUndo }
   }
-  const existing = fetchProject()
-  if (existing) restore(existing)
+  fetchProject()
 
-  function view(grant, p, now) {
-    if (grant.role === 'admin')
+  function view(grant, p, now, baseline, reportFor) {
+    if (grant.role === 'admin') {
+      const travel = travelState()
+      const change = baseline ? delta(p, baseline, travel, version(), history()) : null
       return {
         role: 'admin',
         asOf: now,
         actor: grant.actor,
-        project: p,
+        ...(change ? { delta: change } : { project: p }),
         links: members.list(now),
         events: members.events(),
-        travel: travelState(),
+        travel,
       }
+    }
     if (grant.auth === 'invite')
       return {
         role: 'invite',
@@ -74,9 +88,9 @@ function store(file, adminKey, clock = Date.now) {
         days: grant.days,
         ceiling: grant.ceiling,
       }
-    return scopedView(p, grant, now)
+    return scopedView(p, grant, now, reportFor)
   }
-  function apply(grant, body, now, project) {
+  function apply(grant, body, now, project, reportFor) {
     ensure(grant.role !== 'observer', 'ACCESS', '观察员只能查看进度汇总')
     const requestId = body.requestId
     ensure(typeof requestId === 'string' && /^[\w-]{8,80}$/.test(requestId), 'REQUEST', '操作编号无效')
@@ -87,25 +101,36 @@ function store(file, adminKey, clock = Date.now) {
       .prepare('SELECT digest,result FROM receipts WHERE link=? AND requestId=?')
       .get(grant.id, requestId)
     if (previous) {
-      ensure(timingSafeEqual(previous.digest, digest), 'REPLAY', '操作编号已用于其他请求')
-      return { project, result: { ...JSON.parse(previous.result), replayed: true } }
+      ensure(
+        previous.digest instanceof Uint8Array &&
+          previous.digest.length === digest.length &&
+          timingSafeEqual(previous.digest, digest),
+        'REPLAY',
+        '操作编号已用于其他请求',
+      )
+      return { project, result: { ...readJSON(previous.result), replayed: true } }
     }
+    /** @type {{imported?:{added:number,unchanged:number,conflicts:number}}} */
+    const stats = {}
+    const encoded = new WeakMap()
     const ctx = {
       now,
+      reportFor,
+      imported: (summary) => {
+        stats.imported = summary
+      },
+      encoded: (project, json) => {
+        encoded.set(project, json)
+      },
       actor: grant.actor,
       pick: (n) => randomInt(n),
       code: () => 'R' + randomBytes(6).toString('hex').toUpperCase(),
     }
-    const recent =
-      body.revision !== project.revision && grant.role !== 'intake'
-        ? db
-            .prepare('SELECT target FROM recent ORDER BY revision')
-            .all()
-            .map((row) => JSON.parse(row.target))
-        : []
+    const recent = body.revision !== project.revision && grant.role !== 'intake' ? history() : []
     checkRevision(project, grant, body.revision, body.data, recent)
     let result = {}
     if (grant.role === 'admin') {
+      ensure(body.data.type !== 'confirmOpening', 'ACCESS', '请使用个人成员身份确认开放')
       ensure(body.data.type !== 'submit', 'ACCESS', '请使用人工登记')
       if (body.data.type === 'handover') authorizeHandover(body.data, members.list(now), now)
       project = change(project, body.data, ctx)
@@ -114,8 +139,12 @@ function store(file, adminKey, clock = Date.now) {
       project = updated.project
       result = updated.result
     }
+    if (stats.imported) {
+      Object.assign(result, stats)
+      if (!stats.imported.added) return { project, result: { ...result, noChange: true } }
+    }
     activate()
-    persist(project)
+    persist(project, encoded.get(project))
     const target = effect(grant, body.data, project.revision)
     db.prepare('INSERT INTO recent VALUES(?,?)').run(project.revision, JSON.stringify(target))
     db.prepare('DELETE FROM recent WHERE revision<=?').run(project.revision - WINDOW)
@@ -182,7 +211,7 @@ function store(file, adminKey, clock = Date.now) {
     } else {
       const undo = db.prepare('SELECT undo FROM control').get().undo
       ensure(undo && body.cursor === version(), 'STALE', '请刷新核对。开始工作或授权后不能回退')
-      const prev = JSON.parse(undo)
+      const prev = readJSON(undo)
       if (prev.received) db.prepare('DELETE FROM received WHERE id=?').run(prev.received)
       members.revokeAll()
       saveTravel(prev.travel)
@@ -191,12 +220,19 @@ function store(file, adminKey, clock = Date.now) {
     }
     return {}
   }
-  function transaction(key, body) {
+  function transaction(key, input) {
     const now = clock()
     let grant = members.authorize(key, now)
-    keys(body, ['op', 'requestId', 'revision', 'data', 'cursor'], '操作')
+    keys(input, ['op', 'requestId', 'revision', 'data', 'cursor', 'baseline'], '操作')
+    // A view refresh never changes the meaning or receipt of a write.
+    const { baseline, ...body } = input
+    const reportFor = reports()
     const op = oneOf(body.op, ops, '请求')
     const admin = grant.role === 'admin'
+    if (baseline !== undefined) {
+      ensure(admin && ['view', 'apply'].includes(op), 'ACCESS', '仅管理员可以接续项目视图')
+      keys(baseline, ['id', 'revision', 'cursor'], '视图版本')
+    }
     if (manage.includes(op) || moving.includes(op))
       ensure(admin, 'ACCESS', '仅管理员可以管理协作入口和迁移')
     if (grant.auth === 'invite')
@@ -223,7 +259,6 @@ function store(file, adminKey, clock = Date.now) {
     if (op === 'sync') return { cursor: version(), ...(admin || grant.role === 'intake' ? { now } : {}) }
     if (op === 'logout') {
       members.logout(grant, now)
-      if (grant.auth === 'session') db.exec('UPDATE control SET cursor=cursor+1')
       return {}
     }
     let project = fetchProject(),
@@ -248,25 +283,36 @@ function store(file, adminKey, clock = Date.now) {
         permissionsChanged()
         activate()
       } else {
-        const updated = apply(grant, body, now, project)
+        const updated = apply(grant, body, now, project, reportFor)
         project = updated.project
         result = updated.result
       }
     }
-    if (op !== 'view' && !result.replayed) db.exec('UPDATE control SET cursor=cursor+1')
-    return { view: view(grant, project, now), result, cursor: version() }
+    if (!['view', 'signin'].includes(op) && !result.replayed && !result.noChange)
+      db.exec('UPDATE control SET cursor=cursor+1')
+    return { view: view(grant, project, now, baseline, reportFor), result, cursor: version() }
   }
   function operate(key, body) {
     db.exec(['sync', 'view', 'download', 'preflight'].includes(body?.op) ? 'BEGIN' : 'BEGIN IMMEDIATE')
+    let charged = false
     try {
+      if (body?.op === 'apply') {
+        const now = clock()
+        charged = charge(members.authorize(key, now), body.requestId, now)
+        if (charged) db.exec('SAVEPOINT submission')
+      }
       const response = transaction(key, body)
       db.exec('COMMIT')
+      snapshots.commit()
       return response
     } catch (error) {
-      db.exec('ROLLBACK')
+      snapshots.abort()
+      // A refused form still consumes its attempt, but cannot leave any
+      // business writes behind. Internal failures roll everything back.
+      db.exec(charged && error instanceof RuleError ? 'ROLLBACK TO submission; COMMIT' : 'ROLLBACK')
       throw error
     }
   }
   return { operate, close: () => db.close(), role: (key) => members.authorize(key, clock()).role }
 }
-module.exports = { store, random }
+module.exports = { store, random, ops }

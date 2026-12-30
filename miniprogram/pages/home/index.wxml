@@ -11,6 +11,7 @@
   <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
   <view wx:elif="{{!view}}" class="empty">正在同步…</view>
   <block wx:else>
+    <view class="warning" wx:if="{{view.storage.warning}}">{{view.storage.reserved ? '已预留收尾空间，暂停新活动、申请和报名。取消、签到与核时仍可办理。' : '云端用量达到 70%，请提前备份和迁移。'}}</view>
     <block wx:if="{{tab === 'events'}}">
       <view class="welcome" wx:if="{{team.theme.layout==='cover'}}">
         <image class="hero" mode="aspectFill" src="{{cover}}"/>
@@ -23,10 +24,11 @@
         <view class="title">{{view.me.status==='active' || view.me.admin?'团队活动':'我的预约'}}</view>
         <button wx:if="{{view.canCreate}}" class="btn small" bindtap="create">＋ 发起活动</button>
       </view>
-      <view wx:if="{{view.me.status==='active'||view.me.admin}}" class="tabs">
-        <button class="{{filter==='all'?'active':''}}" bindtap="filterList" data-key="all">全部 {{view.events.length}}</button>
+      <view wx:if="{{view.me.status==='active'||view.me.admin||view.historyCount}}" class="tabs">
+        <button class="{{filter==='all'?'active':''}}" bindtap="filterList" data-key="all">当前 {{view.currentCount}}</button>
         <button class="{{filter==='mine'?'active':''}}" bindtap="filterList" data-key="mine">我参与的</button>
         <button class="{{filter==='task'?'active':''}}" bindtap="filterList" data-key="task">待处理 {{view.tasks}}</button>
+        <button wx:if="{{view.historyCount}}" class="{{filter==='archive'?'active':''}}" bindtap="filterList" data-key="archive">历史 {{view.historyCount}}</button>
       </view>
       <view class="space">
         <button class="event panel row" wx:for="{{events}}" wx:key="id" data-id="{{item.id}}" bindtap="openEvent">
@@ -48,6 +50,11 @@
         </view>
       </view>
       <view wx:if="{{demo}}" class="tiny">本机演示 · 使用示例数据。点击右上角切换身份，体验从报名到核时的完整流程。</view>
+      <view class="between gap" wx:if="{{view.paging.events.pages>1}}">
+        <button class="soft small" data-list="events" data-page="{{view.paging.events.page-1}}" disabled="{{busy || view.paging.events.page===0}}" bindtap="turnPage">上一页</button>
+        <text class="sub">{{view.paging.events.page+1}} / {{view.paging.events.pages}} · 共 {{view.paging.events.total}} 条</text>
+        <button class="soft small" data-list="events" data-page="{{view.paging.events.page+1}}" disabled="{{busy || view.paging.events.page+1>=view.paging.events.pages}}" bindtap="turnPage">下一页</button>
+      </view>
     </block>
     <block wx:elif="{{tab==='inbox'}}">
       <view class="between section">
@@ -62,6 +69,11 @@
         </view>
       </view>
       <view class="panel empty" wx:if="{{!view.messages.length}}">暂时没有新消息</view>
+      <view class="between gap" wx:if="{{view.paging.messages.pages>1}}">
+        <button class="soft small" data-list="messages" data-page="{{view.paging.messages.page-1}}" disabled="{{busy || view.paging.messages.page===0}}" bindtap="turnPage">上一页</button>
+        <text class="sub">{{view.paging.messages.page+1}} / {{view.paging.messages.pages}} · 共 {{view.paging.messages.total}} 条</text>
+        <button class="soft small" data-list="messages" data-page="{{view.paging.messages.page+1}}" disabled="{{busy || view.paging.messages.page+1>=view.paging.messages.pages}}" bindtap="turnPage">下一页</button>
+      </view>
     </block>
     <block wx:else>
       <view class="panel">
@@ -70,18 +82,68 @@
         <button class="link" wx:if="{{!demo}}" data-text="{{view.me.id}}" bindtap="copy">复制我的内部账号标识</button>
         <view class="row space">
           <view class="stat"><view class="count">{{view.hours}}</view><view class="sub">服务小时</view></view>
-          <view class="stat"><view class="count">{{view.records.length}}</view><view class="sub">核定记录</view></view>
+          <view class="stat"><view class="count">{{view.paging.records.total}}</view><view class="sub">核定记录</view></view>
           <view class="stat"><view class="count">{{view.enrolled}}</view><view class="sub">参与场次</view></view>
         </view>
         <button wx:if="{{view.canApply}}" class="btn space" bindtap="apply">申请加入团队</button>
         <button wx:if="{{view.canWork}}" class="soft space" bindtap="project">协作项目与任务</button>
         <block wx:if="{{view.me.admin}}">
           <button class="soft space" bindtap="members">成员与资质管理 · {{view.applications}} 待审</button>
+          <button class="soft gap" bindtap="archiveList" data-mode="recent">活动归档与恢复</button>
+          <button wx:if="{{view.storage}}" class="soft gap" bindtap="maintain">整理活动记录</button>
           <button class="soft gap" bindtap="report">导出已核定记录</button>
           <view class="sub gap" wx:if="{{view.storage}}">主文档 {{view.storage.usedKiB}} / {{view.storage.limitKiB}} KiB · 协作项目 {{view.storage.projectKiB}} / {{view.storage.projectLimitKiB}} KiB</view>
-          <view class="warning" wx:if="{{view.storage.warning}}">已超过试点容量的 70%，请尽快备份并迁移。达到上限后将无法写入。</view>
+          <view class="sub" wx:if="{{view.storage.journalsKiB}}">审计 {{view.storage.journalsKiB[0]}} · 消息 {{view.storage.journalsKiB[1]}} · 工时 {{view.storage.journalsKiB[2]}} KiB，单类上限 2048 KiB</view>
         </block>
       </view>
+      <block wx:if="{{view.me.admin && catalog}}">
+        <view class="between section">
+          <view class="title">活动档案</view>
+          <button class="link" bindtap="archiveList" data-mode="close">收起</button>
+        </view>
+        <view class="tabs">
+          <button class="{{!catalog.archived?'active':''}}" bindtap="archiveList" data-mode="recent">待归档</button>
+          <button class="{{catalog.archived?'active':''}}" bindtap="archiveList" data-mode="stored">已归档 {{catalog.archivedCount}}</button>
+        </view>
+        <view class="panel space" wx:if="{{archive}}">
+          <button class="link" bindtap="archiveAction" data-action="back">‹ 返回档案列表</button>
+          <view class="h2">{{archive.title}}</view>
+          <view class="sub">{{archive.start}} · {{archive.stage==='closed'?'已结束':'已取消'}} · 共 {{archive.minutes}} 分钟</view>
+          <view class="space" wx:for="{{archive.rows}}" wx:key="index">
+            <view class="strong">{{item.kind}} · {{item.name}}</view>
+            <view class="sub">{{item.detail}}</view>
+          </view>
+          <view class="sub gap" wx:if="{{!archive.total}}">没有岗位或预约记录</view>
+          <view class="between space" wx:if="{{archive.pages>1}}">
+            <button disabled="{{archive.page===0}}" class="link" bindtap="archiveAction" data-action="view" data-page="{{archive.page-1}}">上一页</button>
+            <text>{{archive.page+1}} / {{archive.pages}}</text>
+            <button disabled="{{archive.page+1>=archive.pages}}" class="link" bindtap="archiveAction" data-action="view" data-page="{{archive.page+1}}">下一页</button>
+          </view>
+          <button class="soft space" bindtap="archiveAction" data-action="export">导出活动交接快照</button>
+          <view class="tiny gap">快照含有效预约与岗位，恢复原账本需完整集合备份。</view>
+        </view>
+        <block wx:else>
+          <view class="sub gap">{{catalog.archived?'只有管理员能查阅原名单，个人工时继续保留。':'请先备份并核对结算。归档后活动将从成员的历史列表移除。'}}</view>
+          <view class="panel space" wx:for="{{catalog.rows}}" wx:key="id">
+            <view class="h2">{{item.title}}</view>
+            <view class="sub">{{item.start}} · {{item.stage==='closed'?'已结束':'已取消'}}</view>
+            <view class="sub">签到 {{item.checked}} 人 · 核定 {{item.minutes}} 分钟 · 确认参与 {{item.confirmed}} / {{item.bookings}} 单</view>
+            <view class="tiny" wx:if="{{item.archivedAt}}">归档于 {{item.archivedAt}}</view>
+            <view class="warning" wx:if="{{item.blocked}}">请先由负责人核对签到人员并结算工时</view>
+            <view wx:elif="{{catalog.archived}}" class="row gap">
+              <button class="soft grow" bindtap="archiveAction" data-action="view" data-index="{{index}}">只读查阅</button>
+              <button class="soft grow" bindtap="archiveAction" data-action="restore" data-index="{{index}}">恢复到历史</button>
+            </view>
+            <button wx:else class="soft gap" bindtap="archiveAction" data-action="save" data-index="{{index}}">只读归档</button>
+          </view>
+          <view class="panel empty" wx:if="{{!catalog.total}}">{{catalog.archived?'尚未归档活动':'暂无已结束或取消的活动'}}</view>
+          <view class="between space" wx:if="{{catalog.pages>1}}">
+            <button disabled="{{catalog.page===0}}" class="link" bindtap="archiveList" data-page="{{catalog.page-1}}">上一页</button>
+            <text>{{catalog.page+1}} / {{catalog.pages}}</text>
+            <button disabled="{{catalog.page+1>=catalog.pages}}" class="link" bindtap="archiveList" data-page="{{catalog.page+1}}">下一页</button>
+          </view>
+        </block>
+      </block>
       <view class="title section">服务记录</view>
       <view wx:for="{{view.records}}" wx:key="number" class="panel record">
         <view class="between"><text class="strong tone">{{item.cardName}}</text><text class="tiny">{{item.number}}</text></view>
@@ -90,9 +152,14 @@
         <view class="count gap">{{item.hours}} <text class="sub">小时 · {{item.minutes}} 分钟</text></view>
         <view class="tiny gap">核定于 {{item.approved}} · 团队内部纪念</view>
       </view>
-      <view wx:if="{{!view.records.length}}" class="panel empty">现场签到并经核定后，服务时长会记录在这里。</view>
+      <view wx:if="{{!view.paging.records.total}}" class="panel empty">现场签到并经核定后，服务时长会记录在这里。</view>
       <view class="sub">内部记录仅用于团队协作。预约只需称呼和人数，请勿填写儿童姓名、证件或联系方式。如需查询或删除数据，请联系团队管理员。</view>
       <button wx:if="{{demo}}" class="soft space" bindtap="reset">重置本机演示</button>
+      <view class="between gap" wx:if="{{view.paging.records.pages>1}}">
+        <button class="soft small" data-list="records" data-page="{{view.paging.records.page-1}}" disabled="{{busy || view.paging.records.page===0}}" bindtap="turnPage">上一页</button>
+        <text class="sub">{{view.paging.records.page+1}} / {{view.paging.records.pages}} · 共 {{view.paging.records.total}} 条</text>
+        <button class="soft small" data-list="records" data-page="{{view.paging.records.page+1}}" disabled="{{busy || view.paging.records.page+1>=view.paging.records.pages}}" bindtap="turnPage">下一页</button>
+      </view>
     </block>
     <view class="bottom">
       <button wx:for="{{tabs}}" wx:key="key" class="nav {{tab===item.key?'active':''}}" bindtap="tab" data-key="{{item.key}}">

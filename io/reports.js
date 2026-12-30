@@ -1,6 +1,7 @@
 const { localTime } = require('../core/validate')
 const { table, names, enabled, forms, status, sources, strategies } = require('../core/work/plan')
 const { inspect } = require('../core/work/inspect')
+const { actions, quantified } = require('../core/work/fulfillment')
 const { ledger } = require('../core/work/shifts')
 const { writeExcel } = require('./excel')
 
@@ -71,6 +72,7 @@ function sheets(project, batch) {
         '处理人',
         '确认人',
         '记录时间',
+        ...(quantified(plan) ? ['已承诺', '待认领', '认领待发', '在途', '已收', '尚未实收'] : []),
       ],
       ...report.ready.map((row) => {
         const d = row.task.delivery
@@ -81,23 +83,85 @@ function sheets(project, batch) {
           row.resource,
           row.units,
           row.task.owner,
-          status(plan, row.task.stage),
+          row.split && row.task.stage !== 'done' ? '分批交付中' : status(plan, row.task.stage),
           d?.note || '',
           d?.by || '',
           d?.confirmedBy || '',
           d ? localTime(d.at) : '',
+          ...(quantified(plan)
+            ? row.split
+              ? [
+                  row.split.pledged,
+                  row.split.unclaimed,
+                  row.split.unshipped,
+                  row.split.inTransit,
+                  row.split.received,
+                  row.split.unreceived,
+                ]
+              : [
+                  '',
+                  '',
+                  '',
+                  '',
+                  d?.received ?? (row.task.stage === 'done' ? '历史整单未核量' : 0),
+                  row.task.stage === 'done' ? (d?.received ? 0 : '') : row.units,
+                ]
+            : []),
         ]
       }),
     ],
   }
   const result = [totals, areas, tasks]
+  if (report.ready.some((r) => r.movements))
+    result.push({
+      name: '分批交接',
+      rows: [
+        [
+          '需求编号',
+          '操作版本',
+          '操作',
+          '承诺方',
+          '接收方',
+          '本次数量',
+          '关联发出版本',
+          '经手人',
+          '登记时间',
+        ],
+        ...report.ready.flatMap((r) =>
+          (r.movements || []).map((e) => [
+            r.values.code,
+            e.revision,
+            actions[e.type],
+            e.from,
+            e.to,
+            e.quantity,
+            e.shipment || '',
+            e.by,
+            localTime(e.at),
+          ]),
+        ),
+      ],
+    })
   for (const kind of enabled(plan))
     result.push({ name: names[kind], rows: tableRows(batch, kind, inspect(batch, kind).lines) })
   if (plan.shifts)
     result.push({
       name: '排班与签到',
       rows: [
-        ['岗位', '分组', '班次开始', '计划分钟', '成员编号', '成员代号', '签到时间', '核定分钟'],
+        [
+          '岗位',
+          '分组',
+          '班次开始',
+          '计划分钟',
+          '成员编号',
+          '成员代号',
+          '签到时间',
+          '核定分钟',
+          '登记方式',
+          '录入时间',
+          '登记人',
+          '补录原因',
+        ],
         ...batch.shifts.flatMap((s) =>
           (s.slots.length ? s.slots : [null]).map((p) => {
             const person = p && batch.volunteers[p.person - 1].values
@@ -110,6 +174,16 @@ function sheets(project, batch) {
               person?.name || '待安排',
               p?.checkedAt ? localTime(p.checkedAt) : '',
               p?.minutes || '',
+              p?.attendance
+                ? p.attendance.method === 'paper'
+                  ? '补录'
+                  : '现场'
+                : p?.checkedAt
+                  ? '历史记录'
+                  : '',
+              p?.attendance ? localTime(p.attendance.recordedAt) : '',
+              p?.attendance?.by || '',
+              p?.attendance?.reason || '',
             ]
           }),
         ),

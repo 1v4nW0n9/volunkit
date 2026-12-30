@@ -8,14 +8,17 @@ const { MAX_BYTES, list } = require('./plan')
 const { restore } = require('./portable')
 const { inspect } = require('./inspect')
 const { ledger } = require('./shifts')
+const { splitTotals } = require('./fulfillment')
 
+const { canonical } = require('../history')
+const ENCODING = 'sorted-json-1'
 const FORMAT = 'volunkit-transfer-1'
 const LIMIT = MAX_BYTES + 64 * 1024
 const WECHAT_LIMIT = 2 * 1024 * 1024
 const modes = { offline: '离线工作台', web: '在线协作', wechat: '微信小程序' }
 const destinations = Object.keys(modes)
 const MAX_HOPS = 200
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b) || canonical(a) === canonical(b)
 function path(entries, ceiling) {
   const ids = new Set()
   let prev
@@ -52,10 +55,15 @@ function checkpoint(project, trail, hop) {
 function outgoing(project, trail, pending) {
   const history = path([...trail, pending], project.revision)
   ensure(pending.revision === project.revision, 'STALE', '项目已变更，请重新交接')
-  return { format: FORMAT, history, project: restore(project) }
+  return { format: FORMAT, encoding: ENCODING, history, project: restore(project) }
 }
 function unpack(file) {
-  keys(file, ['format', 'history', 'project', 'sha256'], '迁移文件')
+  keys(file, ['format', 'encoding', 'history', 'project', 'sha256'], '迁移文件')
+  ensure(
+    file.encoding === undefined || file.encoding === ENCODING,
+    'TRANSFER',
+    '不支持此迁移文件的校验格式',
+  )
   ensure(
     file.format === FORMAT && typeof file.sha256 === 'string' && /^[0-9a-f]{64}$/.test(file.sha256),
     'TRANSFER',
@@ -68,18 +76,31 @@ function unpack(file) {
     'TRANSFER',
     '交接版本和项目版本不一致',
   )
-  return { format: FORMAT, history, project }
+  return file.encoding
+    ? { format: FORMAT, encoding: ENCODING, history, project }
+    : { format: FORMAT, history, project }
 }
 function verify(payload, supplied, computed) {
   ensure(supplied === computed, 'CHECKSUM', '文件校验失败。请向发送方索取原始文件')
   return payload
 }
+// Verify the fields on the wire, independently of defaults or field order
+// introduced by a later restore(). Legacy packets have no encoding tag.
+function signingText(data) {
+  const { format, encoding, history, project } = data
+  return encoding === ENCODING
+    ? canonical({ format, encoding, history, project })
+    : JSON.stringify({ format, history, project })
+}
 function seal(payload, sha256) {
-  return { ...payload, sha256: sha256(JSON.stringify(payload)) }
+  const data = { ...payload, encoding: ENCODING }
+  return { ...data, sha256: sha256(signingText(data)) }
 }
 function read(file, sha256) {
   const payload = unpack(file)
-  return verify(payload, file.sha256, sha256(JSON.stringify(payload)))
+  let digest = sha256(signingText(file))
+  if (!file.encoding && file.sha256 !== digest) digest = sha256(signingText(payload))
+  return verify(payload, file.sha256, digest)
 }
 function returnsTo(current, travel, incoming) {
   const { project: next, history } = incoming
@@ -112,17 +133,41 @@ function returnsTo(current, travel, incoming) {
       after &&
         after.plan.form === before.plan.form &&
         after.shifts.length >= before.shifts.length &&
-        (!before.order || same(after.order, before.order)),
+        (!before.order || (same(after.order, before.order) && same(after.draws, before.draws))),
       'BRANCH',
       '缺少原有批次、班次或分配顺序',
     )
+    const cleared = after.cleared || []
+    const earlier = before.cleared || []
+    ensure(same(cleared.slice(0, earlier.length), earlier), 'BRANCH', '已清理行号不连续')
+    const removed = new Set(
+      cleared
+        .slice(earlier.length)
+        .filter((r) => r.version > origin.revision)
+        .map((r) => r.id),
+    )
     for (const kind of ['demands', 'volunteers', 'hours']) {
+      const rows = new Map(after[kind].map((row) => [row.id, row]))
       for (const row of before[kind]) {
-        const updated = after[kind][row.id - 1]
+        const updated = rows.get(row.id)
+        if (
+          kind === 'demands' &&
+          row.source === 'self' &&
+          !before.order &&
+          !updated &&
+          removed.has(row.id) &&
+          !row.task.owner &&
+          row.task.stage === 'pending'
+        )
+          continue
         ensure(
           updated &&
             updated.source === row.source &&
             updated.line === row.line &&
+            (!row.movements ||
+              (updated.movements &&
+                same(updated.movements.slice(0, row.movements.length), row.movements) &&
+                same(row.values, updated.values))) &&
             (updated.version > origin.revision || same(updated, row)),
           'BRANCH',
           '缺少原有明细或行版本不连续',
@@ -152,6 +197,7 @@ function figures(project) {
       total: r.lines.length,
       ready: r.ready.length,
       units: r.units,
+      ...(r.split ? { split: r.split } : {}),
       issues: r.issues.length,
       waiting: r.waiting.length,
       excluded: r.removed.length,
@@ -170,13 +216,18 @@ function manifest(project) {
   const { id, teamKey, team, title, revision } = project
   const totals = {}
   for (const b of batches)
-    for (const k of Object.keys(b)) if (k !== 'name' && k !== 'id') totals[k] = (totals[k] || 0) + b[k]
+    for (const k of Object.keys(b))
+      if (k !== 'name' && k !== 'id' && k !== 'split') totals[k] = (totals[k] || 0) + b[k]
+  const split = splitTotals(batches)
+  if (split) totals.split = split
   return { id, teamKey, team, title, revision, batches, totals }
 }
 module.exports = {
   FORMAT,
   LIMIT,
   WECHAT_LIMIT,
+  MAX_HOPS,
+  signingText,
   modes,
   checkpoint,
   outgoing,

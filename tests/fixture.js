@@ -43,6 +43,14 @@ function fixture(config = defaults()) {
     act('publisher', 'confirm')
     return event('publisher').shareToken
   }
+  function kickoff(id = family) {
+    const current = state.events.find((e) => e.id === id)
+    const version = current.lastTakeover?.revision || 0
+    for (const row of current.shift.participants)
+      if (row.status === 'confirmed' && !row.checkedAt)
+        act(row.userId, 'checkin', { code: '628316' }, id)
+    return act(current.ownerId, 'begin', { ownerVersion: version }, id)
+  }
   function reserve(token, actor = 'guest', counts = { adults: 1, children: 2 }, id) {
     return act(actor, 'book', { token, name: '小禾', ...counts }, family, id)
   }
@@ -73,6 +81,7 @@ function fixture(config = defaults()) {
     event,
     open,
     reserve,
+    kickoff,
     throws,
     change,
   }

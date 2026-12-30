@@ -1,12 +1,13 @@
 // Resolve ownership separately from authority. A name in a saved task is
 // historical business data, never a credential granting a new worker access.
 const { ensure, keys } = require('../validate')
+const { sameArea } = require('./plan')
 function workers(grants, batchId, area, now) {
   return grants.filter(
     (g) =>
       g.role === 'worker' &&
       g.batchId === batchId &&
-      g.area === area &&
+      sameArea(g.area, area) &&
       g.kind !== 'invite' &&
       g.enabled !== false &&
       (!g.expires || now < g.expires),
@@ -19,7 +20,7 @@ function loads(report, grants, batchId, now) {
     const active = new Set(workers(grants, batchId, area.name, now).map((g) => g.actor))
     for (const row of area.rows) {
       const { owner, stage } = row.task
-      if (stage === 'done') continue
+      if (stage === 'done' || row.movements) continue
       if (!people.has(owner))
         people.set(owner, {
           area: area.name,

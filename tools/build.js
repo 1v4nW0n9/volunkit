@@ -79,6 +79,9 @@ function artwork(config, dir) {
 
 function bundle(entry, options = {}) {
   const result = esbuild.buildSync({
+    // Keep bundled module paths relative to this repository, even if an
+    // organizer or a review tool launches the builder from another folder.
+    absWorkingDir: root,
     entryPoints: [join(entry)],
     write: false,
     bundle: true,
@@ -135,6 +138,15 @@ function writeMini(out, config, settings) {
     })
     write(path.join(folder, 'index.js'), source)
     writeJSON(path.join(folder, 'deployment.json'), { appId: settings.appId, config: compact })
+    write(
+      path.join(out, 'check-backup.cjs'),
+      bundle('tools/installation/check-backup.js', {
+        platform: 'node',
+        target: 'node22',
+        format: 'cjs',
+        minify: true,
+      }),
+    )
   }
   return { web, compact }
 }
