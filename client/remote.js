@@ -5,7 +5,7 @@ function connect(site) {
   return {
     async call(input) {
       const data = { ...input }
-      if (!['view', 'report'].includes(data.type)) {
+      if (!['view', 'report', 'projectExport', 'workspaceView', 'workspaceExport'].includes(data.type)) {
         data.requestId = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 13)
       }
       // Only retry a transport failure. A domain rejection is a valid response.

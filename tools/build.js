@@ -140,14 +140,22 @@ function writeMini(out, config, settings) {
 }
 
 // Encode JSON separately so labels like "</script>" are plain text in a file:// demo.
-function standalone(name, title, data) {
-  const script = bundle('web/' + name + '.js', { target: 'es2020' }).replace(/<\/script/gi, '<\\/script')
+function standalone(name, title, data, { online = false, license = '', minify = false } = {}) {
+  const script = bundle('web/' + name + '.js', { target: 'es2020', minify }).replace(
+    /<\/script/gi,
+    '<\\/script',
+  )
   const css = read(join('web', 'base.css')) + '\n' + read(join('web', name + '.css'))
   return (
     HTML_HEADER +
+    (license ? '<!--\n' + license + '\n-->\n' : '') +
     '<html lang="zh-CN"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
-    '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;unsafe-inline&#39;; style-src &#39;unsafe-inline&#39;; img-src data: blob:; base-uri &#39;none&#39;; form-action &#39;none&#39;">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; ' +
+    (online ? 'connect-src &#39;self&#39;; ' : '') +
+    'script-src &#39;sha256-' +
+    createHash('sha256').update(script).digest('base64') +
+    '&#39;; style-src &#39;unsafe-inline&#39;; img-src data: blob:; base-uri &#39;none&#39;; form-action &#39;none&#39;">' +
     '<title>' +
     title +
     '</title><style>' +
@@ -184,7 +192,7 @@ function build({ out = join('dist'), dir, cloud = false } = {}) {
     )
   }
   if (!cloud) {
-    for (const name of ['demo.html', 'configurator.html']) {
+    for (const name of ['demo.html', 'configurator.html', 'VolunKit.html']) {
       const file = path.join(out, name)
       if (fs.existsSync(file))
         ensure(
@@ -226,6 +234,7 @@ function build({ out = join('dist'), dir, cloud = false } = {}) {
         defaults: loadConfig(join('examples')),
         demoShell,
       })
+      require('./kit').buildToolkit({ out, demo, editor, config, web })
       write(path.join(out, 'demo.html'), demo)
       write(path.join(out, 'configurator.html'), editor)
     }
@@ -244,16 +253,19 @@ function build({ out = join('dist'), dir, cloud = false } = {}) {
   return destination
 }
 
+module.exports = { build, loadConfig, size, writeMini, standalone, HTML_HEADER, bundle }
+
 if (require.main === module) {
   try {
     const cloud = process.argv.includes('--cloud')
     const output = build({ cloud })
     console.log('微信开发者工具导入目录  ' + path.relative(root, output))
-    if (!cloud) console.log('离线演示  dist/demo.html\n团队与模板配置  dist/configurator.html')
+    if (!cloud)
+      console.log(
+        '协作工具包  dist/VolunKit.html\n自建网页  npm run web\n活动演示  dist/demo.html\n团队与模板配置  dist/configurator.html',
+      )
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1
   }
 }
-
-module.exports = { build, loadConfig, size }

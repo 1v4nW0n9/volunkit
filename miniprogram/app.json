@@ -1,5 +1,11 @@
 {
-  "pages": ["pages/home/index", "pages/event/index", "pages/compose/index", "pages/members/index"],
+  "pages": [
+    "pages/home/index",
+    "pages/event/index",
+    "pages/compose/index",
+    "pages/members/index",
+    "pages/project/index"
+  ],
   "window": {
     "navigationBarBackgroundColor": "#F7F9F6",
     "navigationBarTextStyle": "black",

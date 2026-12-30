@@ -40,6 +40,7 @@ function badge(e, terms) {
   if (e.can.confirm) return '待你确认'
   if (!e.status.live) return '报名截止'
   if (e.status.opening === 'open') return '预约中'
+  if (e.status.opening === 'scheduled') return '即将开放'
   if (e.status.opening === 'full') return '预约已满'
   if (e.status.opening === 'paused') return '暂停预约'
   if (e.status.recruiting === 'full') return '招募已满'
@@ -75,6 +76,7 @@ function eventInfo(e, site) {
     event_owner: '待' + terms.owner + '确认',
     publisher: '待' + terms.publisher + '确认',
     open: '开放预约',
+    scheduled: e.opensAt + ' 开放',
     paused: '暂停新增',
     full: '名额已满',
     closed: '暂未开放',
@@ -101,7 +103,14 @@ function eventInfo(e, site) {
         : '开放' + unit + '预约'
   const dates = dateInfo(e.start, e.end)
   const shareTitle = team.inviteTitle.split('{title}').join(e.title)
-  const shareText = shareTitle + '\n' + dates.when + '\n' + e.location + '\n请从活动邀请卡进入预约。'
+  const shareText =
+    shareTitle +
+    '\n' +
+    dates.when +
+    '\n' +
+    e.location +
+    (e.opensAt ? '\n统一开放时间 ' + e.opensAt : '') +
+    '\n请从活动邀请卡进入预约。'
   const urgentText = e.urgent
     ? '【紧急补招】' +
       e.title +
@@ -120,7 +129,8 @@ function eventInfo(e, site) {
   const booked = e.myBooking
   const myBookingText = booked
     ? booked.name +
-      (isFamily ? ' · ' + booked.adults + ' 位成人、' + booked.children + ' 位儿童' : ' · 1 人')
+      (isFamily ? ' · ' + booked.adults + ' 位成人、' + booked.children + ' 位儿童' : ' · 1 人') +
+      (booked.stage === 'done' ? ' · 已确认参与' : booked.stage === 'issue' ? ' · 待核对' : '')
     : ''
   const audienceCount = audience
     ? isFamily

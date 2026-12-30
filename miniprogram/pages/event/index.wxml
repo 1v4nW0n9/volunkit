@@ -64,6 +64,13 @@
           <label class="field grow">成人数<input name="adults" type="number" value="1"/></label>
           <label class="field grow">儿童数<input name="children" type="number" value="1"/></label>
         </view>
+        <block wx:if="{{event.isFamily}}">
+          <label class="field">参加家庭代号（选填）<input name="beneficiary" maxlength="24" placeholder="留空沿用预约称呼"/></label>
+          <view class="row">
+            <label class="field grow">通知对象代号<input name="notify" maxlength="24" placeholder="选填"/></label>
+            <label class="field grow">陪同确认人代号<input name="confirmer" maxlength="24" placeholder="选填"/></label>
+          </view>
+        </block>
         <view class="tiny space">称呼与人数仅供活动组织使用。请勿填写儿童姓名、证件或联系方式。每个账号限一笔，可在签到开放前取消。</view>
         <button form-type="submit" class="btn space" disabled="{{busy}}">提交预约</button>
       </form>
@@ -98,10 +105,17 @@
       </view>
       <view wx:if="{{event.reservations.length}}" class="panel">
         <view class="title">预约名单</view>
-        <view class="between line" wx:for="{{event.reservations}}" wx:key="index">
-          <text>{{item.name}}</text><text class="sub">{{event.isFamily?item.adults+' 位成人 · '+item.children+' 位儿童':'1 人'}}</text>
+        <view class="space" wx:for="{{event.reservations}}" wx:key="id">
+          <view class="between"><text>{{item.name}}</text><text class="sub">{{event.isFamily?item.adults+' 位成人 · '+item.children+' 位儿童':'1 人'}}</text></view>
+          <view class="tiny">参与 {{item.parties.beneficiary}} · 通知 {{item.parties.notify}} · 确认 {{item.parties.confirmer}}</view>
+          <view class="sub" wx:if="{{item.task.delivery}}">{{item.task.stage==='done'?'已确认参与':'待跟进'}} {{item.task.delivery.note}}</view>
+          <view class="row gap" wx:if="{{event.own && event.stage==='running'}}">
+            <button class="soft small" data-id="{{item.id}}" data-stage="issue" bindtap="deliver">待跟进</button>
+            <button class="btn small" wx:if="{{item.task.stage!=='done'}}" data-id="{{item.id}}" data-stage="done" bindtap="deliver">确认参与</button>
+          </view>
         </view>
       </view>
+      <button class="soft space" bindtap="exportData">交接至 VolunKit 项目</button>
     </block>
     <button class="negative" wx:if="{{event.can.cancel}}" bindtap="cancel">取消整场活动</button>
   </block>

@@ -1,6 +1,8 @@
 const { keys, ensure, object } = require('./validate')
 const { execute } = require('./engine')
 const { project, serviceReport } = require('./view')
+const { fromActivity } = require('./work/activity')
+const { actions, requestWork } = require('./work/wechat')
 
 const fields = {
   create: ['templateId', 'templateVersion', 'title', 'location', 'note', 'start', 'overrides'],
@@ -12,7 +14,8 @@ const fields = {
   assign: ['userId'],
   withdraw: [],
   confirm: [],
-  book: ['name', 'adults', 'children'],
+  book: ['name', 'adults', 'children', 'parties'],
+  deliver: ['bookingId', 'stage', 'note', 'confirmedBy', 'correct'],
   release: [],
   start: [],
   renewCode: [],
@@ -29,6 +32,12 @@ const fields = {
 function request(state, ctx, input) {
   object(input, '请求')
   const { type, token } = input
+  if (typeof type === 'string' && Object.prototype.hasOwnProperty.call(actions, type))
+    return requestWork(state, ctx, input)
+  if (type === 'projectExport') {
+    keys(input, ['type', 'eventId', 'token'], '交接')
+    return { state, reply: { ok: true, project: fromActivity(state, ctx, input.eventId) } }
+  }
   if (token !== undefined) ensure(typeof token === 'string' && token.length <= 96, 'INVALID', '无效邀请')
   if (type === 'view') {
     keys(input, ['type', 'token'], '查看')

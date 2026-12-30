@@ -1,6 +1,7 @@
 // No storage or platform calls here. Both the UI projection and the command handler
 // use these decisions. Staff, audience and the event lifecycle are separate axes.
-const { ensure, integer, RuleError } = require('./validate')
+const { ensure, RuleError } = require('./validate')
+const { capacity, partySize, inWindow } = require('./service')
 
 function memberOf(state, id) {
   return (
@@ -73,22 +74,30 @@ function staffing(state, event, now) {
   }
 }
 
+function reservations(event) {
+  const a = event.rules.audience
+  if (!a) return null
+  const pool = capacity(new Map(Object.entries(a.capacity)))
+  let count = 0
+  for (const b of event.shift.bookings) {
+    if (b.status !== 'confirmed') continue
+    const missing = pool.reserve(partySize(b.adults, b.children, a.unit === 'household'))
+    ensure(!missing.length, 'CAPACITY', '原有预约已超过活动上限，请核对数据')
+    count++
+  }
+  return { pool, count }
+}
+
 function occupancy(event) {
   const a = event.rules.audience
   if (!a) return null
-  let count = 0,
-    adults = 0,
-    children = 0
-  for (const b of event.shift.bookings) {
-    if (b.status !== 'confirmed') continue
-    count++
-    adults += b.adults
-    children += b.children
-  }
-  const people = adults + children
+  const { pool, count } = reservations(event)
+  const people = pool.amount('people'),
+    children = pool.amount('children'),
+    adults = people - children
   const family = a.unit === 'household'
-  const peopleLeft = a.capacity.people === null ? null : a.capacity.people - people
-  const childrenLeft = family ? a.capacity.children - children : null
+  const peopleLeft = pool.remaining('people')
+  const childrenLeft = pool.remaining('children')
   const remaining = family
     ? Math.max(0, Math.min(childrenLeft, peopleLeft === null ? childrenLeft : peopleLeft - 1))
     : peopleLeft
@@ -96,7 +105,7 @@ function occupancy(event) {
 }
 
 function accepting(event, now) {
-  return event.stage === 'published' && now < event.startsAt
+  return event.stage === 'published' && inWindow(now, null, event.startsAt)
 }
 
 function status(state, event, now) {
@@ -110,6 +119,11 @@ function status(state, event, now) {
     if (!live) opening = 'closed'
     else if (staff.missing > 0) opening = shift.paused ? 'paused' : 'staffing'
     else if (next) opening = next
+    else if (
+      event.rules.opening.leadMinutes &&
+      now < event.startsAt - event.rules.opening.leadMinutes * 60000
+    )
+      opening = 'scheduled'
     else opening = audience.full ? 'full' : 'open'
   }
   const recruiting = !live
@@ -149,20 +163,13 @@ function checkBooking(state, event, user, token, now) {
 }
 
 function allocate(event, adults, children) {
-  const used = occupancy(event)
+  const used = reservations(event)
   ensure(used, 'NO_AUDIENCE', '本场不接受外部预约')
-  if (event.rules.audience.unit === 'individual') {
-    ensure(adults === 1 && children === 0, 'INVALID', '每个账号限约本人')
-  } else {
-    integer(adults, '成人数', 1, 2000)
-    integer(children, '儿童数')
-    ensure(children <= used.childrenLeft, 'CHILD_CAPACITY', '儿童名额不足，请调整预约人数')
-  }
-  ensure(
-    used.peopleLeft === null || adults + children <= used.peopleLeft,
-    'PEOPLE_CAPACITY',
-    '总人数超过剩余容量，未占用名额',
+  const missing = used.pool.reserve(
+    partySize(adults, children, event.rules.audience.unit === 'household'),
   )
+  ensure(!missing.includes('children'), 'CHILD_CAPACITY', '儿童名额不足，请调整预约人数')
+  ensure(!missing.includes('people'), 'PEOPLE_CAPACITY', '总人数超过剩余容量，未占用名额')
   return { adults, children }
 }
 

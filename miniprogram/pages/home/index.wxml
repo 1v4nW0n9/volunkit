@@ -74,6 +74,7 @@
           <view class="stat"><view class="count">{{view.enrolled}}</view><view class="sub">参与场次</view></view>
         </view>
         <button wx:if="{{view.canApply}}" class="btn space" bindtap="apply">申请加入团队</button>
+        <button wx:if="{{view.canWork}}" class="soft space" bindtap="project">协作项目与任务</button>
         <block wx:if="{{view.me.admin}}">
           <button class="soft space" bindtap="members">成员与资质管理 · {{view.applications}} 待审</button>
           <button class="soft gap" bindtap="report">导出已核定记录</button>

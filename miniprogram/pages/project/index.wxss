@@ -1,0 +1,7 @@
+.panel picker {
+  padding: 18rpx 0;
+  border-bottom: 1rpx solid #e1e8e2;
+}
+.actions {
+  flex-wrap: wrap;
+}

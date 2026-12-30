@@ -1,4 +1,4 @@
-const { ask, input, pageBase } = require('../../ui')
+const { ask, input, pageBase, exportProject } = require('../../ui')
 const app = getApp()
 
 Page({
@@ -63,8 +63,37 @@ Page({
         family ? '整户预约 ' + adults + ' 位成人、' + children + ' 位儿童。' : '为本人预约一个名额。',
       )
     ) {
-      return this.send('book', { name: form.name, adults, children }, '预约成功')
+      const parties = family
+        ? {
+            requester: form.name,
+            beneficiary: form.beneficiary || '',
+            notify: form.notify || '',
+            confirmer: form.confirmer || '',
+          }
+        : {}
+      return this.send('book', { name: form.name, adults, children, parties }, '预约成功')
     }
+  },
+  exportData() {
+    return exportProject(this, { type: 'projectExport', eventId: this.eventId })
+  },
+  async deliver(event) {
+    const { id, stage } = event.currentTarget.dataset
+    const row = this.data.event.reservations.find((r) => r.id === id)
+    if (!row) return
+    const note = stage === 'issue' ? await input('登记待跟进事项', '请勿填写证件和联系方式') : ''
+    if (
+      note === null ||
+      !(await ask('核对参与结果', row.name + ' · ' + (stage === 'issue' ? '待跟进' : '确认参与')))
+    )
+      return
+    return this.send('deliver', {
+      bookingId: id,
+      stage,
+      note,
+      confirmedBy: row.parties.confirmer,
+      correct: row.task.stage === 'done',
+    })
   },
   async checkin() {
     const code = await input('现场签到', '输入现场的 6 位签到码')

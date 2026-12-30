@@ -51,4 +51,31 @@ function pageBase() {
   }
 }
 
-module.exports = { ask, input, pageBase }
+async function exportProject(page, cmd) {
+  const app = getApp()
+  if (!wx.shareFileMessage) return app.error(page, '当前微信版本不支持转发文件')
+  if (
+    !(await ask(
+      '保存项目交接',
+      '文件包含项目明细、代号与进度，未加密。仅交给授权人员，保存后请核对文件。',
+    ))
+  )
+    return
+  const reply = await app.run(page, cmd)
+  if (!reply?.project) return
+  const fs = wx.getFileSystemManager()
+  const filePath = wx.env.USER_DATA_PATH + '/VolunKit-' + Date.now() + '.json'
+  fs.writeFile({
+    filePath,
+    data: JSON.stringify(reply.project),
+    encoding: 'utf8',
+    success: () =>
+      wx.shareFileMessage({
+        filePath,
+        fileName: 'VolunKit-项目交接.json',
+        complete: () => fs.unlink({ filePath, fail: () => {} }),
+      }),
+    fail: () => app.error(page, '写入交接文件失败，请检查剩余空间'),
+  })
+}
+module.exports = { ask, input, pageBase, exportProject }

@@ -1,6 +1,8 @@
 const { checkContext, userFor } = require('./engine')
 const { copy, localTime, ensure } = require('./validate')
 const r = require('./rules')
+const service = require('./service')
+const { grantFor } = require('./work/wechat')
 
 function roster(state, event) {
   return event.shift.participants
@@ -34,7 +36,7 @@ function projectEvent(state, ctx, event, user, token) {
     confirm: r.canConfirm(event, user, status.opening),
     book: !mayBook,
     release: !!reservation && stage === 'published',
-    share: ['open', 'full'].includes(status.opening) && r.canShare(event, user),
+    share: ['scheduled', 'open', 'full'].includes(status.opening) && r.canShare(event, user),
     start: own && !startReason,
     renewCode: own && stage === 'running' && now < r.endTime(event),
     close: own && stage === 'running',
@@ -66,9 +68,17 @@ function projectEvent(state, ctx, event, user, token) {
     version: policy.version,
     art: policy.art,
     audience: policy.audience,
+    opensAt: policy.opening.leadMinutes
+      ? localTime(event.startsAt - policy.opening.leadMinutes * 60000)
+      : '',
     minutes: policy.minutes,
     myBooking: reservation
-      ? { name: reservation.name, adults: reservation.adults, children: reservation.children }
+      ? {
+          name: reservation.name,
+          adults: reservation.adults,
+          children: reservation.children,
+          stage: reservation.task?.stage || 'pending',
+        }
       : null,
     myParticipation: mine ? { status: mine.status, checkedAt: mine.checkedAt } : null,
     staffVisible,
@@ -91,7 +101,7 @@ function projectEvent(state, ctx, event, user, token) {
   } else {
     delete status.staff
     delete status.recruiting
-    if (!['open', 'full', 'closed'].includes(status.opening)) status.opening = 'paused'
+    if (!['scheduled', 'open', 'full', 'closed'].includes(status.opening)) status.opening = 'paused'
   }
   if (can.share) dto.shareToken = shift.invite
   if (showRoster) {
@@ -99,6 +109,9 @@ function projectEvent(state, ctx, event, user, token) {
     dto.reservations = shift.bookings
       .filter((b) => b.status === 'confirmed')
       .map((b) => ({
+        id: b.id,
+        parties: b.parties || service.parties({}, b.name),
+        task: b.task || service.newTask(),
         name: b.name,
         adults: b.adults,
         children: b.children,
@@ -158,6 +171,7 @@ function project(state, ctx, token) {
     unread: messages.filter((m) => !m.read).length,
     totalMinutes: records.reduce((sum, row) => sum + row.minutes, 0),
     canCreate: r.hasRole(user, 'owner'),
+    canWork: user.admin || !!grantFor(state, user)?.enabled,
     canApply: ['visitor', 'declined'].includes(user.status),
   }
   if (user.admin) result.members = state.members
@@ -167,12 +181,6 @@ function project(state, ctx, token) {
 function serviceReport(state, ctx) {
   checkContext(state, ctx)
   ensure(ctx.admin, 'FORBIDDEN', '需要管理权限')
-  // Quoting alone does not prevent spreadsheet formula injection.
-  function cell(input) {
-    const value = String(input)
-    const safe = /^[\s]*[=@+\-\t\r\n]/.test(value) ? "'" + value : value
-    return '"' + safe.replace(/"/g, '""') + '"'
-  }
   const data = state.records.map((row) => [
     row.number,
     row.name,
@@ -183,13 +191,10 @@ function serviceReport(state, ctx) {
     row.minutes,
     localTime(row.approvedAt),
   ])
-  return (
-    '\uFEFF' +
-    [['编号', '成员', '活动', '分类', '开场时间', '签到时间', '核定分钟', '核定时间'], ...data]
-      .map((row) => row.map(cell).join(','))
-      .join('\r\n') +
-    '\r\n'
-  )
+  return require('./csv').csv([
+    ['编号', '成员', '活动', '分类', '开场时间', '签到时间', '核定分钟', '核定时间'],
+    ...data,
+  ])
 }
 
 module.exports = { project, serviceReport }

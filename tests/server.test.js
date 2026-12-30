@@ -1,0 +1,157 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const { store, random } = require('../server/store')
+const { webServer } = require('../server/http')
+const { create } = require('../core/work/project')
+const { defaults } = require('../core/work/plan')
+const { inspect } = require('../core/work/inspect')
+const { NOW } = require('./fixture')
+const p = () =>
+  create(
+    {
+      id: 'trial_project',
+      title: '志愿团队',
+      name: '周一',
+      color: '#116654',
+      team: '独立小队',
+      teamKey: 'vk',
+      plan: { ...defaults('individual'), limit: 1 },
+    },
+    { actor: '值班', now: NOW },
+  )
+const issue = (role, actor, area = '') => ({
+  op: 'issue',
+  data: { role, actor, batchId: 1, hours: 2, area },
+})
+const submit = (requestId) => ({
+  op: 'apply',
+  requestId,
+  data: { type: 'submit', values: { reference: '家甲', area: '一组' } },
+})
+test('independent team server persists data, rejects stale writes and scopes temporary links', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volunkit-web-'))
+  const file = path.join(dir, 'test.sqlite')
+  const admin = random()
+  let now = NOW
+  const open = () => store(file, admin, () => now)
+  let db = open()
+  t.after(() => {
+    db.close()
+    fs.rmSync(dir, { recursive: true })
+  })
+  const owner = (cmd) => db.operate(admin, cmd)
+  const deny = (fn, code) => assert.throws(fn, (e) => e.code === code)
+  deny(() => db.operate(random(), { op: 'view' }), 'AUTH')
+  deny(() => owner({ op: 'install', data: { ...p(), sample: true } }), 'SAMPLE')
+  owner({ op: 'install', data: p() })
+  deny(() => owner({ op: 'install', data: p() }), 'EXISTS')
+  const intake = owner(issue('intake', '报名表')).result.secret
+  const send = (cmd) => db.operate(intake, cmd)
+  deny(() => send(issue('desk', '新增')), 'ACCESS')
+  const first = send(submit('unique-request'))
+  assert.equal(first.result.waiting, false)
+  assert.equal(send(submit('unique-request')).result.replayed, true)
+  const changed = submit('unique-request')
+  changed.data.values.reference = '家乙'
+  deny(() => send(changed), 'REPLAY')
+  assert.equal(send(submit('alternate-request')).result.waiting, true)
+  assert.doesNotMatch(JSON.stringify(first.view), /家甲|audit|roster|volunteers/)
+  const worker = owner(issue('worker', '林长', '一组')).result.secret
+  const desk = owner(issue('desk', '轮值')).result.secret
+  const claim = { op: 'apply', revision: 3, data: { type: 'claim', id: 1 }, requestId: 'claim-one' }
+  deny(() => db.operate(desk, { ...claim, data: { type: 'configure' } }), 'ACCESS')
+  deny(
+    () => db.operate(worker, { ...claim, data: { type: 'progress', id: 1, stage: 'done' } }),
+    'ACCESS',
+  )
+  assert.equal(db.operate(worker, claim).view.rows[0].reference, '家甲')
+  deny(() => db.operate(worker, { ...claim, requestId: 'claim-again' }), 'STALE')
+  db.close()
+  assert.equal(fs.readFileSync(file).includes(worker), false)
+  db = open()
+  const view = owner({ op: 'view' }).view
+  assert.equal(inspect(view.project.batches[0]).ready.length, 1)
+  assert.equal(view.project.revision, 4)
+  assert.equal(db.operate(worker, claim).result.replayed, true)
+  const id = view.links.find((l) => l.role === 'worker').id
+  owner({ op: 'revoke', data: { id } })
+  deny(() => db.operate(worker, claim), 'AUTH')
+  now += 2 * 3600000
+  deny(() => send({ op: 'view' }), 'AUTH')
+  assert.deepEqual(owner({ op: 'view' }).view.links, [])
+})
+
+test('HTTP service rejects untrusted host and origin, keeps credentials out of responses, serializes last slot', async (t) => {
+  const key = random()
+  const db = store(':memory:', key, () => NOW)
+  assert.throws(() => webServer(db, 'x', 'http://example.org'))
+  const server = webServer(db, '<p>测试入口</p>', 'https://test.invalid')
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    server.close()
+    db.close()
+  })
+  const port = server.address().port
+  const call = (auth, body, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = require('node:http')
+        .request(
+          {
+            port,
+            host: '127.0.0.1',
+            path: '/api',
+            method: 'POST',
+            headers: {
+              host: 'test.invalid',
+              origin: 'https://test.invalid',
+              authorization: 'Bearer ' + auth,
+              'content-type': 'application/json',
+              ...headers,
+            },
+          },
+          (res) => {
+            const parts = []
+            res
+              .on('data', (part) => parts.push(part))
+              .on('end', () =>
+                resolve({
+                  status: res.statusCode,
+                  headers: res.headers,
+                  ...JSON.parse(Buffer.concat(parts)),
+                }),
+              )
+          },
+        )
+        .on('error', reject)
+      req.end(JSON.stringify(body))
+    })
+  assert.equal((await call('', { op: 'view' })).status, 401)
+  assert.equal((await call(key, { op: 'view' }, { origin: 'https://other.invalid' })).status, 403)
+  assert.equal((await call(key, { op: 'view' }, { host: 'example.com' })).status, 403)
+  const response = await call(key, { op: 'install', data: p() })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers['cache-control'], 'no-store')
+  assert.equal(JSON.stringify(response).includes(key), false)
+  const invite = (await call(key, issue('intake', '入口'))).result.secret
+  const replies = await Promise.all(['one', 'two'].map((id) => call(invite, submit('request-' + id))))
+  assert.equal(replies.filter((x) => x.result.waiting === false).length, 1)
+  assert.equal(replies.filter((x) => x.result.waiting === true).length, 1)
+})
+
+test('the immediate preview can only read the public launcher and never accepts writes', async (t) => {
+  const server = require('../tools/preview').preview()
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const url = 'http://127.0.0.1:' + server.address().port
+  const result = await fetch(url)
+  assert.equal(result.status, 200)
+  const expected = fs.readFileSync(path.resolve(__dirname, '../start/VolunKit.html'))
+  assert.ok(expected.equals(Buffer.from(await result.arrayBuffer())))
+  assert.equal((await fetch(url + '/VolunKit.html', { method: 'HEAD' })).status, 200)
+  for (const name of ['private/web/admin.txt', 'server.cjs', 'package.json', 'dist/demo.html', 'api'])
+    assert.equal((await fetch(url + '/' + name)).status, 404)
+  assert.equal((await fetch(url, { method: 'POST' })).status, 404)
+})

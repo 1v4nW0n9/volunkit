@@ -149,8 +149,10 @@ function localSession(config, storage, clock = Date.now) {
   if (!saved || saved.signature !== signature) reset()
   function call(input) {
     const cmd = { ...input }
-    if (!['view', 'report'].includes(cmd.type)) cmd.requestId = cmd.requestId || requestId()
-    if (cmd.type !== 'report' && !cmd.token && saved.token) cmd.token = saved.token
+    if (!['view', 'report', 'projectExport', 'workspaceView', 'workspaceExport'].includes(cmd.type))
+      cmd.requestId = cmd.requestId || requestId()
+    if (cmd.type !== 'report' && !String(cmd.type).startsWith('workspace') && !cmd.token && saved.token)
+      cmd.token = saved.token
     const ctx = demoContext(config, saved.actor, clock())
     const { state, reply } = request(saved.state, ctx, cmd)
     if (state !== saved.state) {

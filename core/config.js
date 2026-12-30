@@ -118,7 +118,11 @@ function validateTemplate(t, team, packed = false) {
     '资质列表无效',
   )
   for (const key of s.requires) oneOf(key, certs, '所需资质')
-  keys(t.opening, ['approvals'], '开放规则')
+  keys(t.opening, ['approvals', 'leadMinutes'], '开放规则')
+  if (t.opening.leadMinutes !== undefined) {
+    ensure(t.audience, 'INVALID', '无外部预约时无需设置开放时间')
+    integer(t.opening.leadMinutes, '提前开放分钟', 1, 525600)
+  }
   const steps = t.opening.approvals
   ensure(
     Array.isArray(steps) &&
