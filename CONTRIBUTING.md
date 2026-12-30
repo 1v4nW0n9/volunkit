@@ -37,16 +37,18 @@ npm run test:ui
 
 ### 活动工程和验证
 
-| 命令                  | 范围                                                                  |
-| --------------------- | --------------------------------------------------------------------- |
-| `npm test`            | Node 测试，覆盖规则、云端事务模拟、独立构建和编译后的微信页面处理逻辑 |
-| `npm run build`       | 输出本地小程序和两个单文件网页                                        |
-| `npm run review`      | 单独生成使用内置示例的研究页 `dist/reuse.html`，无需安装实验依赖      |
-| `npm run check:mini`  | 编译 `dist/local/miniprogram` 中的 WXML 和 WXSS                       |
-| `npm run check`       | 顺序执行 Node 测试、本地构建与小程序编译                              |
-| `npm run test:ui`     | Playwright 交互回归、配置导入导出、多宽度与基础无障碍检查             |
-| `npm run format`      | 格式化项目代码和文档                                                  |
-| `npm run build:cloud` | 读取私有配置，生成团队云端工程，不执行部署                            |
+| 命令                  | 范围                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------- |
+| `npm test`            | Node 测试，覆盖规则、云端事务模拟、独立构建和编译后的微信页面处理逻辑                 |
+| `npm run build`       | 输出本地小程序和两个单文件网页                                                        |
+| `npm run review`      | 单独生成使用内置示例的研究页 `dist/reuse.html`，无需安装实验依赖                      |
+| `npm run check:mini`  | 编译 `dist/local/miniprogram` 中的 WXML 和 WXSS                                       |
+| `npm run lint`        | 使用 Oxlint 检查源码、工具和测试的正确性规则                                          |
+| `npm run typecheck`   | TypeScript 检查业务核心、服务端、文件读写和客户端适配器的 JavaScript 类型，不输出程序 |
+| `npm run check`       | 顺序执行静态和类型检查、Node 测试、本地构建与小程序编译                               |
+| `npm run test:ui`     | Playwright 交互回归、配置导入导出、多宽度与基础无障碍检查                             |
+| `npm run format`      | 格式化项目代码和文档                                                                  |
+| `npm run build:cloud` | 读取私有配置，生成团队云端工程，不执行部署                                            |
 
 离线浏览器测试通过拦截请求读取本地 HTML，团队网页测试启动临时的回环服务并模拟独立会话。完整套件需要本机回环端口和子进程权限。已有 Chromium 时可设置 `CHROMIUM_PATH` 代替 Playwright 下载。需要保留虚构示例的截图、打印件和测试工程时，可将 `VOLUNKIT_SHOTS_DIR` 指向仓库外的受控目录。
 
