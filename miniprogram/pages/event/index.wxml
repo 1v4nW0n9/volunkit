@@ -14,6 +14,14 @@
     <view class="muted">{{event.location}}</view>
     <view class="copy space" wx:if="{{event.note}}">{{event.note}}</view>
     <view class="warning" wx:if="{{event.feedback}}">{{event.feedback}}</view>
+    <view class="panel space" wx:if="{{event.can.takeover || event.lastTakeover}}">
+      <view class="title">负责人移交</view>
+      <view class="sub gap" wx:if="{{event.lastTakeover}}">上次移交原因 · {{event.lastTakeover.reason}}</view>
+      <block wx:if="{{event.can.takeover}}">
+        <picker wx:if="{{event.successors.length}}" bindchange="takeover" range="{{event.successors}}" range-key="name"><view class="picker">选择接任负责人</view></picker>
+        <view wx:else class="sub gap">需要移交时，请先为另一位未报名或预约本场的在册成员授予负责人权限。</view>
+      </block>
+    </view>
     <view wx:if="{{event.can.review}}" class="actions">
       <button class="btn" bindtap="review" data-result="yes">通过并发布</button>
       <button class="soft" bindtap="review" data-result="no">退回修改</button>

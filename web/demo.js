@@ -145,7 +145,13 @@ function render(scroll = false) {
   view = present(session.call({ type: 'view' }).view, site)
   const actor = session.identities.find((a) => a.id === session.actor())
   const rows = view.events.filter((e) =>
-    filter === 'mine' ? e.enrolled || e.own : filter === 'task' ? e.task : true,
+    filter === 'all'
+      ? !e.archived
+      : filter === 'archive'
+        ? e.archived
+        : filter === 'mine'
+          ? e.enrolled || e.own
+          : e.task,
   )
   current = rows.find((e) => e.id === selected) || rows[0]
   if (!current) mobileDetail = false
@@ -189,6 +195,7 @@ function run(type, fields = {}, message = '已完成') {
       mobileDetail = true
     }
     if (['release', 'withdraw'].includes(type)) filter = 'all'
+    if (['close', 'cancel'].includes(type)) filter = 'archive'
     dialog.close()
     render(type === 'create')
     toast(message)
@@ -268,7 +275,7 @@ function perform(action, id) {
       return render()
     case 'select':
       selected = id
-      if (tab !== 'events') filter = 'all'
+      if (tab !== 'events') filter = view.events.find((e) => e.id === id)?.archived ? 'archive' : 'all'
       tab = 'events'
       mobileDetail = true
       return render(true)

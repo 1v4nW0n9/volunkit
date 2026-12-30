@@ -550,3 +550,59 @@ test('admission has a bounded pending queue and summarizing old activity history
   assert.equal(f.state().messages.find((m) => m.id === 'm79').read, false)
   assert.ok(f.state().messages.some((m) => m.id === 'm0'))
 })
+test('administrator reassignment is explicit, guarded by current ownership and leaves reservations intact', () => {
+  const f = fixture()
+  const token = f.open()
+  f.reserve(token)
+  const fields = { userId: 'newcomer', previous: 'owner', ownerVersion: 0, reason: '当班负责人失联' }
+  const transfer = (changes = {}) => f.act('admin', 'takeover', { ...fields, ...changes })
+  f.throws(() => f.act('member', 'takeover', fields), 'FORBIDDEN')
+  f.throws(() => transfer(), 'OWNER')
+  f.change('newcomer', { roles: ['owner'] })
+  f.change('member', { roles: ['owner'] })
+  f.throws(() => transfer({ userId: 'member' }), 'OWNER')
+  f.throws(() => transfer({ reason: '' }), 'INVALID')
+  f.throws(() => transfer({ previous: 'other' }), 'STALE')
+  assert.deepEqual(
+    f.event('admin').successors.map((m) => m.id),
+    ['newcomer'],
+  )
+  assert.equal(f.event('member').successors, undefined)
+  transfer()
+  const latest = f.event('admin')
+  assert.equal(latest.ownerId, 'newcomer')
+  assert.equal(latest.lastTakeover.reason, fields.reason)
+  assert.equal(f.event('guest').lastTakeover, undefined)
+  assert.equal(f.event('guest').myBooking.children, 2)
+  assert.equal(f.event('newcomer').can.confirm, true)
+  assert.equal(f.event('publisher').can.share, false)
+  assert.equal(f.state().audit.at(-1).handover.from, 'owner')
+  assert.ok(f.view('newcomer').messages.some((m) => m.body.includes('接任')))
+  f.throws(() => f.act('owner', 'cancel', { reason: '旧操作' }), 'FORBIDDEN')
+  f.throws(() => transfer(), 'STALE')
+  transfer({ userId: 'owner', previous: 'newcomer', ownerVersion: latest.ownerVersion })
+  f.throws(() => transfer(), 'STALE')
+  f.act('owner', 'cancel', { reason: '场地变更' })
+  f.throws(() => transfer({ ownerVersion: f.state().revision - 1 }), 'STAGE')
+})
+test('running activity takeover expires the old check-in code and preserves completed attendance', () => {
+  const f = fixture()
+  f.open()
+  f.change('newcomer', { roles: ['owner'] })
+  f.act('owner', 'start')
+  f.act('a', 'checkin', { code: '628316' })
+  f.act('admin', 'takeover', {
+    userId: 'newcomer',
+    previous: 'owner',
+    ownerVersion: 0,
+    reason: '须更换现场负责人',
+  })
+  assert.equal(f.event('owner').checkin, undefined)
+  assert.equal(f.event('newcomer').checkin.expired, true)
+  f.throws(() => f.act('member', 'checkin', { code: '628316' }), 'EXPIRED')
+  f.act('newcomer', 'renewCode')
+  f.act('member', 'checkin', { code: '628316' })
+  f.act('newcomer', 'settle', { userId: 'a', minutes: 50 })
+  f.act('newcomer', 'close')
+  assert.equal(f.view('a').totalMinutes, 50)
+})

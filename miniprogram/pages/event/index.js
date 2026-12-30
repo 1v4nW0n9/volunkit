@@ -43,6 +43,29 @@ Page({
   edit() {
     wx.navigateTo({ url: '/pages/compose/index?id=' + this.eventId })
   },
+  async takeover(event) {
+    const current = this.data.event
+    const next = current.successors[Number(event.detail.value)]
+    if (!next) return
+    const reason = await input('移交负责人', '填写原因，勿填电话或证件号码')
+    if (reason === null) return
+    const change =
+      current.stage === 'running'
+        ? '原签到码失效，接任人需重新开码。'
+        : '原邀请失效，按本场规则重新确认开放。'
+    if (
+      await ask(
+        '确认移交负责人',
+        current.ownerName + ' → ' + next.name + '。' + change + '已有预约和出勤记录保留。',
+        '确认移交',
+      )
+    )
+      return this.send(
+        'takeover',
+        { userId: next.id, previous: current.ownerId, ownerVersion: current.ownerVersion, reason },
+        '已移交',
+      )
+  },
   async cancel() {
     const reason = await input('取消整场活动', '请输入发给参与者的取消原因')
     if (

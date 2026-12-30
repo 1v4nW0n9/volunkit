@@ -3,8 +3,14 @@ const { team } = site.config
 const { terms } = team
 
 function schedule(view, filter, selected) {
-  const events = view.events.filter(
-    (e) => filter === 'all' || (filter === 'mine' ? e.enrolled || e.own : e.task),
+  const events = view.events.filter((e) =>
+    filter === 'all'
+      ? !e.archived
+      : filter === 'archive'
+        ? e.archived
+        : filter === 'mine'
+          ? e.enrolled || e.own
+          : e.task,
   )
   const visitor = view.me.status !== 'active' && !view.me.admin
   return html`<aside class="schedule" aria-label="活动列表">
@@ -14,11 +20,12 @@ function schedule(view, filter, selected) {
         ${view.canCreate ? button('create', '发起活动', 'primary mini', 'plus') : html`<span class="today small">${new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short', timeZone: 'Asia/Shanghai' })}</span>`}
       </div>
       ${
-        !visitor &&
+        (!visitor || view.historyCount > 0) &&
         html`<div class="filters" aria-label="筛选活动">${[
-          ['all', '全部活动'],
+          ['all', '当前活动'],
           ['mine', '我参与的'],
           ['task', '待处理'],
+          ...(view.historyCount ? [['archive', '历史']] : []),
         ].map(
           ([key, label]) =>
             html`<button type="button" aria-pressed="${String(filter === key)}" data-action="filter" data-value="${key}">${label}${key === 'task' && view.tasks > 0 ? html`<b>${view.tasks}</b>` : ''}</button>`,
@@ -180,6 +187,8 @@ function detail(e) {
         ${e.staffVisible && html`<div class="chips flex wrap"><span class="chip">${icon('users', 15)}${e.requirement}</span><span class="chip">${icon('clock', 15)}${e.hourText}</span></div>`}
       </section>
       ${roster(e)}
+      ${e.lastTakeover && html`<p class="small">上次移交原因 · ${e.lastTakeover.reason}</p>`}
+      ${e.can.takeover && (e.successors.length ? html`<div class="block">${button('takeover', '移交负责人', 'soft mini', 'users')}</div>` : html`<p class="small">需要移交时，请先为另一位未报名或预约本场的在册成员授予负责人权限。</p>`)}
       ${e.can.cancel && html`<div class="block">${button('cancel', '取消整场活动', 'warn mini')}</div>`}
     </div>
   </article>`

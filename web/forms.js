@@ -163,6 +163,20 @@ function enter(type, e, id, run) {
         '退回修改',
         (v) => run('review', { accept: false, reason: v.reason }, '已退回'),
       )
+    case 'takeover':
+      return form(
+        '移交负责人',
+        html`<label class="field full">接任负责人<select name="userId" required><option value="">请选择成员</option>${e.successors.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>
+        ${field('reason', '移交原因', '', 'text', html`maxlength="120"`)}
+        ${note('原邀请或签到码失效，按本场规则重新开放或开码。已有预约和出勤保留，操作将留痕。')}`,
+        '确认移交',
+        (v) =>
+          run(
+            'takeover',
+            { userId: v.userId, previous: e.ownerId, ownerVersion: e.ownerVersion, reason: v.reason },
+            '已移交负责人',
+          ),
+      )
     case 'cancel':
       return form(
         '取消整场活动',

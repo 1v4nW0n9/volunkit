@@ -11,17 +11,32 @@ Page({
       tabs: Object.keys(nav).map((key) => ({ key, label: nav[key] })),
     })
   },
+  refresh() {
+    return app.run(this, { type: 'view', activeOnly: this.data.filter === 'all' })
+  },
   onView(view) {
     this.filterEvents(view, this.data.filter)
   },
   filterEvents(view, filter) {
-    const events = view.events.filter(
-      (e) => filter === 'all' || (filter === 'mine' ? e.enrolled || e.own : e.task),
+    const events = view.events.filter((e) =>
+      filter === 'all'
+        ? !e.archived
+        : filter === 'archive'
+          ? e.archived
+          : filter === 'mine'
+            ? e.enrolled || e.own
+            : e.task,
     )
     this.setData({ events, filter })
   },
   filterList(event) {
-    this.filterEvents(this.data.view, event.currentTarget.dataset.key)
+    const filter = event.currentTarget.dataset.key
+    if (this.sending) return
+    if (this.data.view.activeOnly && filter !== 'all' && this.data.view.historyCount) {
+      this.setData({ filter })
+      return this.refresh()
+    }
+    this.filterEvents(this.data.view, filter)
   },
   tab(event) {
     this.setData({ tab: event.currentTarget.dataset.key })
@@ -29,7 +44,7 @@ Page({
   },
   openEvent(event) {
     const id = event.currentTarget.dataset.id
-    if (!this.data.view.events.some((e) => e.id === id))
+    if (!this.data.view.activeOnly && !this.data.view.events.some((e) => e.id === id))
       return wx.showToast({ title: '活动已关闭或不可见', icon: 'none' })
     wx.navigateTo({ url: '/pages/event/index?id=' + id })
   },

@@ -28,7 +28,9 @@ function projectEvent(state, ctx, event, user, token) {
   const mayBook = r.reasonFor(() => r.checkBooking(state, event, user, token, now))
   const startReason = r.reasonFor(() => r.mayStart(state, event, ctx))
   const can = {
-    review: user.admin && stage === 'pending' && user.id !== event.ownerId,
+    review:
+      user.admin && stage === 'pending' && user.id !== event.ownerId && user.id !== event.creatorId,
+    takeover: user.admin && ['pending', 'returned', 'published', 'running'].includes(stage),
     resubmit: own && stage === 'returned',
     enroll: !reason,
     withdraw: !!mine && stage === 'published',
@@ -117,6 +119,14 @@ function projectEvent(state, ctx, event, user, token) {
         children: b.children,
       }))
   }
+  if (user.admin && event.lastTakeover) dto.lastTakeover = event.lastTakeover
+  if (can.takeover) {
+    dto.ownerId = event.ownerId
+    dto.ownerVersion = event.lastTakeover?.revision || 0
+    dto.successors = state.members
+      .filter((person) => r.successor(event, user, person))
+      .map(({ id, name }) => ({ id, name }))
+  }
   if (can.assign) {
     dto.candidates = state.members
       .filter((person) => !r.reasonFor(() => r.checkStaff(state, event, person, now, true)))
@@ -134,11 +144,13 @@ function projectEvent(state, ctx, event, user, token) {
 
 // Build a fresh allow-list projection. In particular never return the raw shift,
 // invitations for other events, audit trail, or other members' attendance codes.
-function project(state, ctx, token) {
+function project(state, ctx, token, activeOnly = false) {
   checkContext(state, ctx)
   const user = userFor(state, ctx)
-  const events = state.events
-    .filter((e) => r.canSee(e, user, token))
+  const visible = state.events.filter((e) => r.canSee(e, user, token))
+  const archived = (e) => ['closed', 'cancelled'].includes(e.stage)
+  const events = visible
+    .filter((e) => !activeOnly || !archived(e))
     .sort((a, b) => a.startsAt - b.startsAt)
     .map((e) => projectEvent(state, ctx, e, user, token))
   const records = state.records
@@ -165,6 +177,8 @@ function project(state, ctx, token) {
     }))
   const result = {
     me: user,
+    activeOnly,
+    historyCount: visible.filter(archived).length,
     events,
     records,
     messages,

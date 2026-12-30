@@ -173,6 +173,15 @@ function allocate(event, adults, children) {
   return { adults, children }
 }
 
+function successor(event, admin, person) {
+  return (
+    person.id !== admin.id &&
+    person.id !== event.ownerId &&
+    hasRole(person, 'owner') &&
+    !participant(event, person.id) &&
+    !booking(event, person.id)
+  )
+}
 function canConfirm(event, user, step) {
   if (step === 'event_owner') return event.ownerId === user.id && hasRole(user, 'owner')
   if (step === 'publisher')
@@ -223,6 +232,7 @@ module.exports = {
   checkStaff,
   checkBooking,
   allocate,
+  successor,
   canConfirm,
   canShare,
   mayStart,

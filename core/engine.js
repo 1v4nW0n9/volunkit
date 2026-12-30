@@ -141,7 +141,7 @@ function manageMember(state, ctx, cmd, user) {
     ensure(
       !state.events.some((e) => e.ownerId === target.id && !['closed', 'cancelled'].includes(e.stage)),
       'OWNER_BUSY',
-      '该成员仍有负责中的活动，请先结清或取消活动',
+      '该成员仍有负责中的活动，请先在活动详情移交、结清或取消活动',
     )
   }
   if (cmd.status === 'declined') ensure(target.status === 'applying', 'STAGE', '只能退回待审核的申请')
@@ -206,6 +206,53 @@ function create(state, ctx, cmd, user) {
   return { eventId: event.id }
 }
 
+function takeover(state, ctx, cmd, user, event) {
+  requireAdmin(user)
+  ensure(
+    ['pending', 'returned', 'published', 'running'].includes(event.stage),
+    'STAGE',
+    '已结束或取消的活动不能移交',
+  )
+  ensure(
+    cmd.previous === event.ownerId && cmd.ownerVersion === (event.lastTakeover?.revision || 0),
+    'STALE',
+    '负责人已变化，请刷新后核对',
+  )
+  const target = rules.memberOf(state, cmd.userId)
+  ensure(
+    rules.successor(event, user, target),
+    'OWNER',
+    '请指定其他有负责人权限且未报名或预约本场的在册成员',
+  )
+  const reason = text(cmd.reason, '移交原因', 120)
+  const from = event.ownerId
+  event.creatorId ??= from
+  event.ownerId = target.id
+  event.lastTakeover = {
+    from,
+    to: target.id,
+    by: user.id,
+    at: ctx.now,
+    revision: state.revision + 1,
+    reason,
+  }
+  const shift = event.shift
+  if (event.stage === 'published') {
+    shift.confirmations = []
+    shift.invite = null
+    shift.paused = false
+  }
+  if (event.stage === 'running') shift.checkin = { code: '', expiresAt: ctx.now, attempts: {} }
+  notify(state, ctx, from, event, '管理员已将本场移交给 ' + target.name + '，原负责人权限已结束。')
+  notify(
+    state,
+    ctx,
+    target.id,
+    event,
+    '管理员已指定你接任本场负责人，请核对名单和开放状态。' +
+      (event.stage === 'running' ? '请重新生成现场签到码。' : ''),
+  )
+}
 function updateEvent(state, ctx, cmd, user, event) {
   if (cmd.type === 'resubmit') {
     requireOwner(event, user)
@@ -215,7 +262,11 @@ function updateEvent(state, ctx, cmd, user, event) {
   }
   if (cmd.type === 'review') {
     requireAdmin(user)
-    ensure(event.ownerId !== user.id, 'FORBIDDEN', '不能审批自己发起的活动')
+    ensure(
+      event.ownerId !== user.id && event.creatorId !== user.id,
+      'FORBIDDEN',
+      '不能审批自己发起的活动',
+    )
     ensure(event.stage === 'pending', 'STAGE', '该申请已处理')
     bool(cmd.accept, '审批结果')
     if (cmd.accept) ensure(event.startsAt > ctx.now, 'DATE', '活动已过期，请退回修改')
@@ -477,6 +528,7 @@ function settle(state, ctx, cmd, user, event) {
 }
 
 const handlers = {
+  takeover,
   resubmit: updateEvent,
   review: updateEvent,
   cancel: updateEvent,
@@ -551,7 +603,11 @@ function execute(original, ctx, cmd) {
   for (const event of state.events) reconcile(state, ctx, event)
   const result = { ok: true, ...dispatch(state, ctx, cmd) }
   for (const event of state.events) reconcile(state, ctx, event)
-  record(state, ctx, cmd, digest, copy(result))
+  const details =
+    cmd.type === 'takeover'
+      ? { handover: copy(state.events.find((e) => e.id === cmd.eventId).lastTakeover) }
+      : {}
+  record(state, ctx, cmd, digest, copy(result), details)
   return { state, result, replayed: false }
 }
 

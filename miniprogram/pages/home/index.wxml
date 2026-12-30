@@ -24,10 +24,11 @@
         <view class="title">{{view.me.status==='active' || view.me.admin?'团队活动':'我的预约'}}</view>
         <button wx:if="{{view.canCreate}}" class="btn small" bindtap="create">＋ 发起活动</button>
       </view>
-      <view wx:if="{{view.me.status==='active'||view.me.admin}}" class="tabs">
-        <button class="{{filter==='all'?'active':''}}" bindtap="filterList" data-key="all">全部 {{view.events.length}}</button>
+      <view wx:if="{{view.me.status==='active'||view.me.admin||view.historyCount}}" class="tabs">
+        <button class="{{filter==='all'?'active':''}}" bindtap="filterList" data-key="all">当前 {{view.currentCount}}</button>
         <button class="{{filter==='mine'?'active':''}}" bindtap="filterList" data-key="mine">我参与的</button>
         <button class="{{filter==='task'?'active':''}}" bindtap="filterList" data-key="task">待处理 {{view.tasks}}</button>
+        <button wx:if="{{view.historyCount}}" class="{{filter==='archive'?'active':''}}" bindtap="filterList" data-key="archive">历史 {{view.historyCount}}</button>
       </view>
       <view class="space">
         <button class="event panel row" wx:for="{{events}}" wx:key="id" data-id="{{item.id}}" bindtap="openEvent">

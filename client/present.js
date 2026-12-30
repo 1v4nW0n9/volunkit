@@ -203,6 +203,7 @@ function eventInfo(e, site) {
       e.can.checkin ||
       actionCount > 0 ||
       (e.own && e.urgent),
+    archived: ['closed', 'cancelled'].includes(e.stage),
     enrolled: !!e.myParticipation || !!e.myBooking,
   }
 }
@@ -241,6 +242,7 @@ function present(view, site) {
     events,
     members,
     hours: hours(view.totalMinutes),
+    currentCount: events.filter((e) => !e.archived).length,
     enrolled: events.filter((e) => e.enrolled).length,
     tasks: events.filter((e) => e.task).length,
     applications: members.filter((m) => m.status === 'applying').length,

@@ -9,6 +9,7 @@ const fields = {
   resubmit: ['title', 'location', 'note', 'start'],
   review: ['accept', 'reason'],
   cancel: ['reason'],
+  takeover: ['userId', 'previous', 'ownerVersion', 'reason'],
   enroll: [],
   decide: ['userId', 'accept'],
   assign: ['userId'],
@@ -41,8 +42,13 @@ function request(state, ctx, input) {
   }
   if (token !== undefined) ensure(typeof token === 'string' && token.length <= 96, 'INVALID', '无效邀请')
   if (type === 'view') {
-    keys(input, ['type', 'token'], '查看')
-    return { state, reply: { ok: true, view: project(state, ctx, token) } }
+    keys(input, ['type', 'token', 'activeOnly'], '查看')
+    ensure(
+      input.activeOnly === undefined || typeof input.activeOnly === 'boolean',
+      'INVALID',
+      '请选择查看范围',
+    )
+    return { state, reply: { ok: true, view: project(state, ctx, token, input.activeOnly) } }
   }
   if (type === 'report') {
     keys(input, ['type'], '导出')
