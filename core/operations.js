@@ -2,6 +2,9 @@
 const reads = [
   'view',
   'report',
+  'archiveList',
+  'archiveView',
+  'archiveExport',
   'projectExport',
   'workspaceView',
   'workspaceExport',

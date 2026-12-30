@@ -102,7 +102,7 @@ function profile(actor) {
         <h2>${me.name || actor.name} <span class="badge">${me.roleLabel}</span></h2>
         <p class="small">${me.statusLabel} · ${me.qualificationLabel}</p></div>
         ${view.canApply && button('apply', '申请加入团队', 'primary', 'plus')}
-        ${me.admin && html`${button('members', '成员与资质管理' + (view.applications ? ' · ' + view.applications : ''), 'primary', 'users')}${button('report', '导出记录', 'light', 'download')}`}
+        ${me.admin && html`${button('members', '成员与资质管理' + (view.applications ? ' · ' + view.applications : ''), 'primary', 'users')}${button('archive-list', '活动归档与恢复', 'light')}${button('report', '导出记录', 'light', 'download')}`}
       </div>
       <div class="personal-stats">
         <div><b>${view.hours}</b>服务小时</div><div><b>${view.records.length}</b>已核定记录</div><div><b>${view.enrolled}</b>参与场次</div>
@@ -260,7 +260,9 @@ function help() {
   )
 }
 
+const archives = require('./archives').archiveActions(session, render)
 function perform(action, id) {
+  if (action.startsWith('archive-')) return archives(action, id)
   const e = current
   const send = (type, fields = {}, message) => run(type, fields, message)
   const participant = () => e.roster.find((p) => p.userId === id)

@@ -93,4 +93,4 @@ function record(state, ctx, cmd, digest, result, extra = {}) {
     return true
   })
 }
-module.exports = { canonical, replay, record }
+module.exports = { canonical, replay, record, signature }

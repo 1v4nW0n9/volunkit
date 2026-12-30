@@ -3,6 +3,7 @@ const app = getApp()
 
 Page({
   ...pageBase(),
+  ...require('./archive'),
   onLoad() {
     const nav = app.site.config.team.navigation
     this.setData({
@@ -15,6 +16,7 @@ Page({
     return app.run(this, { type: 'view', activeOnly: this.data.filter === 'all' })
   },
   onView(view) {
+    this.clearArchive()
     this.filterEvents(view, this.data.filter)
   },
   filterEvents(view, filter) {
@@ -39,6 +41,7 @@ Page({
     this.filterEvents(this.data.view, filter)
   },
   tab(event) {
+    this.clearArchive()
     this.setData({ tab: event.currentTarget.dataset.key })
     wx.pageScrollTo({ scrollTop: 0, duration: 0 })
   },

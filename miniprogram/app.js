@@ -19,7 +19,12 @@ App({
     if (page.sending) return null
     page.sending = true
     page.setData({ busy: true })
-    if (page.invitation && cmd.type !== 'report') cmd.token = page.invitation
+    if (
+      page.invitation &&
+      cmd.type !== 'report' &&
+      !/^(?:workspace|archive|restoreEvent)/.test(cmd.type)
+    )
+      cmd.token = page.invitation
     try {
       const result = await this.api.call(cmd)
       if (result.view) {

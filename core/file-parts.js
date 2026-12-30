@@ -2,7 +2,7 @@
 // Mini program runtimes do not all expose TextEncoder or Buffer.
 const PART_BYTES = 72 * 1024
 const MAX_PARTS = 64
-const fileReads = ['workspaceExport', 'workspaceTransfer', 'projectExport', 'report']
+const fileReads = ['workspaceExport', 'workspaceTransfer', 'projectExport', 'archiveExport', 'report']
 function split(text) {
   const parts = []
   let start = 0,

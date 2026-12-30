@@ -32,6 +32,7 @@ jobs:
       - name: Check public launcher, rules and WeChat pages
         run: |
           npm run check
+          npm run test:pilot
           npm run kit
           git diff --exit-code --stat -- start/VolunKit.html
       - run: npx --no-install playwright install --with-deps chromium

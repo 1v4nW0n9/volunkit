@@ -135,6 +135,15 @@ function writeMini(out, config, settings) {
     })
     write(path.join(folder, 'index.js'), source)
     writeJSON(path.join(folder, 'deployment.json'), { appId: settings.appId, config: compact })
+    write(
+      path.join(out, 'check-backup.cjs'),
+      bundle('tools/installation/check-backup.js', {
+        platform: 'node',
+        target: 'node22',
+        format: 'cjs',
+        minify: true,
+      }),
+    )
   }
   return { web, compact }
 }

@@ -6,11 +6,13 @@ const { request, operations } = require('../../core/request')
 const { diagnostic } = require('../../core/diagnostics')
 
 const { files } = require('./transport')
+const archive = require('../../core/archive')
 const { readOnly } = require('../../core/operations')
 const {
   sha256,
   ref,
   expand,
+  expandArchive,
   save,
   usage,
   snapshot,
@@ -94,6 +96,7 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
       if (reply) return reply
       input = command
       const withUsage = (state, reply) => {
+        if (admin && reply.catalog) reply.catalog.storage = usage(appId, state)
         if (admin && reply.view) reply.view.storage = usage(appId, state)
         if (admin && reply.workspace) reply.workspace.storage = usage(appId, state)
         return reply
@@ -117,6 +120,14 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
           '协作项目超过 2 MiB，请继续使用独立网页或离线工具',
         )
       const hydrate = async (source, stored) => {
+        if (archive.operations.includes(input?.type)) {
+          ensure(admin, 'FORBIDDEN', '仅管理员可以查阅或整理活动档案')
+          const state = snapshot(stored)
+          if (!readOnly(input.type)) await expand(source, appId, state, ['audit', 'records'])
+          if (['restoreEvent', 'archiveView', 'archiveExport'].includes(input.type))
+            await expandArchive(source, appId, state, input.eventId)
+          return state
+        }
         const slots = []
         if (!readOnly(input?.type) || (input.type === 'workspaceView' && admin)) slots.push('audit')
         if (!workspace) {

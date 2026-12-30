@@ -75,6 +75,23 @@ test('browser ZIP with custom pictures compiles and passes local checks, mismatc
     return result.checks.filter((row) => !row.passed)
   }
   assert.deepEqual(check(true), [])
+  const { emptyState } = require('../core/engine')
+  const source = path.join(dir, 'private.jsonl')
+  const main = { _id: 'deployment', appId, state: emptyState(config.team.key) }
+  const verifyBackup = (record, ok) => {
+    fs.writeFileSync(source, JSON.stringify(record))
+    const r = spawnSync(process.execPath, ['check-backup.cjs', source], {
+      encoding: 'utf8',
+      cwd: dir,
+      env: {},
+    })
+    assert.equal(r.status, ok ? 0 : 1, r.stderr)
+    if (ok) assert.equal(JSON.parse(r.stdout).checkedDocuments, 1)
+    for (const secret of [appId, envId, 'wrong-team']) assert.ok(!(r.stdout + r.stderr).includes(secret))
+    assert.equal(fs.readFileSync(source, 'utf8'), JSON.stringify(record))
+  }
+  verifyBackup(main, true)
+  verifyBackup({ ...main, state: { ...main.state, teamKey: 'wrong-team' } }, false)
   packed.config.team.brand.team = '另一个团队'
   fs.writeFileSync(path.join(dir, deployment), JSON.stringify(packed))
   assert.equal(check(false).length, 1)

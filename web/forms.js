@@ -251,4 +251,4 @@ function enter(type, e, id, run) {
       )
   }
 }
-module.exports = { enter, member }
+module.exports = { enter, member, form, field }

@@ -2,6 +2,7 @@
 // Only spill project snapshots when necessary. Fixed, bounded slots allow
 // replacement and removal of stale chunks in the same database transaction.
 const { createHash } = require('node:crypto')
+const { verifiedEvent } = require('../../core/archive')
 const { ensure } = require('../../core/validate')
 const { WECHAT_LIMIT: PROJECT_LIMIT } = require('../../core/work/transfer')
 const COLLECTION = 'volunkit'
@@ -92,6 +93,23 @@ async function expand(source, appId, state, slots = slotNames) {
   }
   return state
 }
+const archiveId = (entry) => 'archive_' + entry.summary.id + '_' + entry.revision
+async function expandArchive(source, appId, state, eventId) {
+  const index = state.archives?.findIndex((a) => a.summary.id === eventId)
+  if (!(index >= 0)) return state
+  const entry = state.archives[index]
+  const { data } = await ref(source, archiveId(entry)).get()
+  ensure(
+    data && data.appId === appId && data.teamKey === state.teamKey && data.digest === entry.digest,
+    'STORAGE',
+    '活动档案缺失或团队不符，请核对备份',
+  )
+  const expanded = { ...entry, event: data.event }
+  verifiedEvent(state, expanded, { sha256 })
+  state.archives = state.archives.slice()
+  state.archives[index] = expanded
+  return state
+}
 function snapshot(input) {
   const state = { ...input }
   if (state.workspace) {
@@ -143,7 +161,26 @@ function encode(appId, input, previous) {
 }
 const growth = new Set(['apply', 'create', 'resubmit', 'book', 'enroll', 'assign'])
 async function save(tx, appId, stored, updated, type) {
+  // Only the catalog travels with normal operations. The detail and its
+  // index change together, never as separate calls from the client.
+  let archiveWrite, archiveRemove
+  if (type === 'archiveEvent') {
+    const [first, ...rest] = updated.archives
+    const event = verifiedEvent(updated, first, { sha256 })
+    const { event: _body, ...metadata } = first
+    archiveWrite = {
+      id: archiveId(first),
+      data: { appId, teamKey: updated.teamKey, digest: first.digest, event },
+    }
+    ensure(sizeOf(archiveWrite.data) <= MAX_BYTES, 'LIMIT', '该活动过大，未执行归档')
+    updated = { ...updated, archives: [metadata, ...rest] }
+  } else if (type === 'restoreEvent') {
+    const entry = stored.archives.find((a) => a.summary.id === updated.events[0].id)
+    archiveRemove = archiveId(entry)
+  }
   const { data, writes } = encode(appId, updated, stored)
+  if (archiveWrite) await ref(tx, archiveWrite.id).set({ data: archiveWrite.data })
+  if (archiveRemove) await ref(tx, archiveRemove).remove()
   if (growth.has(type)) {
     ensure(
       !usage(appId, stored).reserved && !usage(appId, data.state).reserved,
@@ -181,6 +218,8 @@ module.exports = {
   sha256,
   ref,
   expand,
+  expandArchive,
+  archiveId,
   save,
   usage,
   snapshot,

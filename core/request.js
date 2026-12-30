@@ -2,6 +2,7 @@ const { keys, ensure, object } = require('./validate')
 const { execute } = require('./engine')
 const { project, serviceReport } = require('./view')
 const { fromActivity } = require('./work/activity')
+const archive = require('./archive')
 const { actions, requestWork } = require('./work/wechat')
 
 const fields = {
@@ -41,6 +42,7 @@ const fields = {
 function request(state, ctx, input) {
   object(input, '请求')
   const { type, token } = input
+  if (archive.operations.includes(type)) return archive.archiveRequest(state, ctx, input)
   if (typeof type === 'string' && Object.prototype.hasOwnProperty.call(actions, type))
     return requestWork(state, ctx, input)
   if (type === 'projectExport') {
@@ -94,5 +96,12 @@ function request(state, ctx, input) {
   }
 }
 
-const operations = [...Object.keys(fields), ...Object.keys(actions), 'view', 'report', 'projectExport']
+const operations = [
+  ...archive.operations,
+  ...Object.keys(fields),
+  ...Object.keys(actions),
+  'view',
+  'report',
+  'projectExport',
+]
 module.exports = { request, operations }
