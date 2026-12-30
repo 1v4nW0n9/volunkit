@@ -1,4 +1,5 @@
 const { ensure, keys, parseTime, localTime, RuleError, singleLine } = require('../validate')
+const { ledger } = require('./fulfillment')
 const { parties, capacity, approvedMinutes } = require('../service')
 const { forms, normalize, table, interval, formulaMark } = require('./plan')
 
@@ -105,6 +106,7 @@ function population(batch, kind) {
       } else {
         const plan = batch.plan
         Object.assign(result, forms[plan.form].demand(f, plan, errors))
+        if (row.movements) result.split = ledger(result.units, row.movements).totals
         if (!errors.length)
           result.parties = parties(
             {

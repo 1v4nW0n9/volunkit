@@ -63,12 +63,13 @@ function newTask() {
   return { owner: '', stage: 'pending', delivery: null }
 }
 function receipt(input) {
-  keys(input, ['by', 'at', 'note', 'confirmedBy'], '交付结果')
+  keys(input, ['by', 'at', 'note', 'confirmedBy', 'received'], '交付结果')
   return {
     by: label(input.by, '经手人', 64),
     at: integer(input.at, '交付时间', 1, 8640000000000000),
     note: noteText(input.note, '结果说明', 100, 'TEXT'),
     confirmedBy: label(input.confirmedBy, '确认人代号', 48, true),
+    ...(input.received === undefined ? {} : { received: integer(input.received, '实收数量', 1, 9999) }),
   }
 }
 function readTask(input) {

@@ -5,6 +5,8 @@ const { localTime } = require('../../core/validate')
 const { stages } = require('../../core/service')
 const { table, names, sources, status, forms, strategies, normalize } = require('../../core/work/plan')
 const { inspect } = require('../../core/work/inspect')
+const { balance } = require('./fulfillment')
+const { quantified } = require('../../core/work/fulfillment')
 const { ledger } = require('../../core/work/shifts')
 const { registration, confirmation } = require('../../core/work/opening')
 const { roles } = require('../../core/work/access')
@@ -195,13 +197,15 @@ function records(ui, b, kind, r = inspect(b, kind)) {
             row.excluded || row.errors.length || row.wait
               ? html`<span class="flag">${row.excluded || row.errors.join('、') || row.wait}</span>`
               : pill('通过'),
-            row.excluded
-              ? frozen
-                ? '已固定'
-                : html`<div class="flex wrap">${compact('restore', '恢复', row.id)}${ui.role === 'admin' && row.source === 'self' && line('purge', '清理', row.id, null)}</div>`
-              : ui.role === 'desk' && (row.task.owner || row.task.stage !== 'pending')
-                ? '已分工，请联系管理员更正'
-                : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}${!frozen && ui.role === 'admin' && row.source === 'self' && !row.task.owner && row.task.stage === 'pending' && line('purge', '清理', row.id, null)}</div>`,
+            row.movements
+              ? '分批交接中，保留原记录'
+              : row.excluded
+                ? frozen
+                  ? '已固定'
+                  : html`<div class="flex wrap">${compact('restore', '恢复', row.id)}${ui.role === 'admin' && row.source === 'self' && line('purge', '清理', row.id, null)}</div>`
+                : ui.role === 'desk' && (row.task.owner || row.task.stage !== 'pending')
+                  ? '已分工，请联系管理员更正'
+                  : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}${!frozen && ui.role === 'admin' && row.source === 'self' && !row.task.owner && row.task.stage === 'pending' && line('purge', '清理', row.id, null)}</div>`,
           ]
         }),
         '当前分类没有记录',
@@ -266,8 +270,16 @@ function tasks(ui, b, r) {
           html`<b>${row.values.code}</b><small>${row.area} · ${row.values.reference}</small>`,
           html`${row.resource} × ${row.units} ${row.values.method}
         <small>通知 ${row.parties.notify || '现场核实'} · 确认 ${row.parties.confirmer || '现场核实'}</small>`,
-          html`${pill(status(plan, row.task.stage), row.task.stage === 'issue')}<small>${row.task.owner || '待分工'} ${row.task.delivery?.note}</small>`,
-          html`<div class="flex wrap">${row.task.stage !== 'done' && line('assign', '分工', row.id, null)}${(ui.role === 'admin' || row.task.stage !== 'done') && compact('progress', '登记', row.id, 'edit')}</div>`,
+          html`${pill(row.split && row.task.stage !== 'done' ? '分批交付中' : status(plan, row.task.stage), row.task.stage === 'issue')}
+          ${
+            row.split
+              ? balance(row.split)
+              : html`<small>${row.task.owner || '待分工'} ${row.task.delivery?.note}</small>
+          ${quantified(plan) && row.task.stage === 'done' && html`<small>${row.task.delivery.received ? '已收 ' + row.task.delivery.received : '历史整单未核量'}</small>`}`
+          }`,
+          html`<div class="flex wrap">${!row.split && row.task.stage !== 'done' && line('assign', '分工', row.id, null)}
+          ${!row.split && (ui.role === 'admin' || row.task.stage !== 'done') && compact('progress', '登记', row.id, 'edit')}
+          ${ui.role === 'admin' && quantified(plan) && (row.split || !row.task.delivery) && compact('split', row.task.stage === 'done' ? '交接明细' : '分批办理', row.id, 'switch')}</div>`,
         ]),
         '没有符合筛选条件的有效任务',
       ),

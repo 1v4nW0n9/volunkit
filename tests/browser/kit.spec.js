@@ -109,6 +109,7 @@ test('community is just a template, quarantine and review do not lose other task
   await click(p, 'go', 'tasks')
   await click(p, 'progress', '4')
   await field(p, 'stage').selectOption('done')
+  await field(p, 'received').fill('1')
   await submit(p)
   await click(p, 'save')
   const raw = await downloaded(p, () => submit(p))
@@ -370,6 +371,7 @@ test('generic resource tools handle teaching kits without addresses, slots or vo
   await click(p, 'progress', '1')
   await expect(p.locator('dialog')).not.toContainText('配送')
   await field(p, 'stage').selectOption('done')
+  await field(p, 'received').fill('6')
   await submit(p)
   await expect(p.locator('main')).toContainText('已确认')
 })
@@ -641,7 +643,7 @@ test('spreadsheet reimport compares fields before appending, exports conflicts a
 }) => {
   await make(p, 'community')
   const header = '明细编号,楼栋,房号,套餐,份数'
-  const original = 'P01,1栋,101,水,100'
+  const original = 'P01,1栋,101,蔬菜包,100'
   const source = header + '\n' + original
   await paste(p, 'demands', source)
   const check = async (text) => {
@@ -653,7 +655,7 @@ test('spreadsheet reimport compares fields before appending, exports conflicts a
   await check(source)
   await expect(p.locator('dialog')).toContainText('无需追加')
   await submit(p)
-  await check(source + '\nP01,1栋,101,水,35\nP02,1栋,102,水,12')
+  await check(source + '\nP01,1栋,101,蔬菜包,35\nP02,1栋,102,蔬菜包,12')
   await expect(p.locator('dialog')).toContainText('1 条新增 · 1 条内容相同已跳过 · 1 条冲突')
   const report = await downloaded(p, () => click(p, 'differences'))
   expect(report.toString()).toContain('"份数","100","35"')
@@ -663,4 +665,47 @@ test('spreadsheet reimport compares fields before appending, exports conflicts a
   expect(saved.revision).toBe(3)
   expect(saved.batches[0].demands).toHaveLength(2)
   expect(saved.batches[0].demands[0].values.quantity).toBe('100')
+  expect(inspect(saved.batches[0]).units).toBe(112)
+})
+test('organizer splits one demand, records an actual partial receipt, prints the balance and saves the ledger', async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 375, height: 860 })
+  await make(p, 'community')
+  await paste(p, 'demands', '明细编号,楼栋,房号,套餐,份数\nA,1栋,101,蔬菜包,100')
+  await p.locator('[name=nav]').selectOption('tasks')
+  const move = async (action, quantity, extra = {}) => {
+    await click(p, 'split', '1')
+    await field(p, 'action').selectOption(action)
+    for (const [key, value] of Object.entries(extra)) await field(p, key).fill(value)
+    await field(p, 'quantity').fill(String(quantity))
+    await fits(p)
+    await submit(p)
+    await expect(p.locator('dialog')).toBeHidden()
+  }
+  await move('pledge', 60, { party: '甲' })
+  await move('pledge', 40, { party: '乙' })
+  await move('ship', 40, { to: '丙' })
+  await move('receive', 35, { confirmedBy: '丙' })
+  await expect(p.locator('main')).toContainText('待认领 0 · 认领待发 60 · 在途 5 · 已收 35')
+  await move('withdraw', 20)
+  await expect(p.locator('main')).toContainText(
+    '待认领 20 · 认领待发 40 · 在途 5 · 已收 35 · 尚未实收 65',
+  )
+  await expect(action(p, 'progress', '1')).toHaveCount(0)
+  await fits(p)
+  await p.evaluate(() => {
+    window.print = () => {}
+  })
+  await click(p, 'print')
+  await expect(p.locator('#printing')).toContainText('已收 35 · 在途 5 · 尚未实收 65')
+  await click(p, 'save')
+  const saved = restore(JSON.parse((await downloaded(p, () => submit(p))).toString()))
+  expect(saved.batches[0].demands[0].movements).toHaveLength(5)
+  await p.locator('[name=nav]').selectOption('resources')
+  await click(p, 'export')
+  await field(p, 'kind').selectOption('all')
+  const book = unzipSync(await downloaded(p, () => submit(p)))
+  expect(Buffer.from(book['xl/workbook.xml']).toString()).toContain('分批交接')
+  expect(Buffer.from(book['xl/worksheets/sheet4.xml']).toString()).toContain('撤回未发')
 })

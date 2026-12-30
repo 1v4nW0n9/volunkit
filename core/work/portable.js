@@ -12,6 +12,7 @@ const {
   withinLimit,
   create,
 } = require('./project')
+const { restoreMovements, verifyMovements } = require('./fulfillment')
 const { restoreOpening } = require('./opening')
 const { verifyShifts } = require('./shifts')
 const LEGACY = 'volunkit-handoff-1'
@@ -30,7 +31,16 @@ function restoreRows(raw, kind, batch, revision) {
     const task = kind === 'demands'
     keys(
       data,
-      ['id', 'version', 'source', 'line', 'values', 'original', 'excluded', ...(task ? ['task'] : [])],
+      [
+        'id',
+        'version',
+        'source',
+        'line',
+        'values',
+        'original',
+        'excluded',
+        ...(task ? ['task', 'movements'] : []),
+      ],
       '明细',
     )
     while (cleared.has(expected)) expected++
@@ -41,6 +51,7 @@ function restoreRows(raw, kind, batch, revision) {
     row.excluded = label(data.excluded, '排除原因', 80, true)
     if (task) {
       row.task = readTask(data.task)
+      restoreMovements(row, batch.plan, data.movements)
       ensure(
         !row.excluded || (!row.task.owner && row.task.stage === 'pending'),
         'TASK',
@@ -164,6 +175,7 @@ function restore(input) {
     return note(r.batchId, { actor: r.by, now: r.at }, r.message)
   })
   batches.forEach((batch, index) => {
+    verifyMovements(batch, audit)
     const approvals = input.batches[index].approvals
     if (approvals !== undefined) restoreOpening(batch, approvals, audit)
   })

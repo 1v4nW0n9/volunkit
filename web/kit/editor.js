@@ -325,7 +325,12 @@ function progressForm(plan, row, submit) {
     html`<div class="stack">
     <div class="note">${row.area} · ${row.values.reference} · ${row.resource} × ${row.units}</div>
     ${select('stage', '进度', options, prior === 'pending' ? 'active' : prior === 'done' ? 'issue' : 'done')}
-    ${field('confirmedBy', '实际确认人代号（选填）', row.parties.confirmer)}
+    ${
+      kind.fields.quantity &&
+      html`${number('received', '整单实收数量', '', 1, row.units)}
+    <small>整单收齐请填写全部实收数量。部分交付请返回使用「分批办理」。有差异请登记异常。</small>`
+    }
+    ${field('confirmedBy', kind.fields.quantity ? '实际确认人代号（整单收齐必填）' : '实际确认人代号（选填）', row.parties.confirmer)}
     ${field('note', '说明（异常必填）', '', { limit: 100, placeholder: kind.reasons.join('、') })}
     ${prior === 'done' && check('correct', '已核实，需要更正原完成记录')}
     <small>完成前请与服务对象确认。反馈仅作服务记录，不会自动计入工时。</small>
@@ -338,8 +343,23 @@ function progressForm(plan, row, submit) {
         stage: data.stage,
         note: data.note,
         confirmedBy: data.confirmedBy,
+        ...(kind.fields.quantity && data.stage === 'done' ? { received: +data.received } : {}),
         ...(row.task ? { correct: !!data.correct } : {}),
       }),
   )
+  if (kind.fields.quantity) {
+    const fields = dialog.querySelector('form').elements
+    fields.stage.onchange = () => {
+      const done = fields.stage.value === 'done'
+      for (const [name, show] of [
+        ['received', done],
+        ['note', !done],
+      ]) {
+        fields[name].disabled = !show
+        fields[name].closest('label').hidden = !show
+      }
+    }
+    fields.stage.onchange()
+  }
 }
 module.exports = { showBrand, createForm, settings, intakeFields, editForm, shiftForm, progressForm }

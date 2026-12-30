@@ -1,5 +1,6 @@
 const { html, button, modal, dialog } = require('../base')
 const { header } = require('./home')
+const { balance } = require('./fulfillment')
 const { intakeFields } = require('./editor')
 const { select, number, field, form, pill, block, grid, check, page } = require('./parts')
 const { localTime } = require('../../core/validate')
@@ -97,10 +98,12 @@ function gate(ui) {
       slice.map((r) =>
         block(
           r.resource + ' × ' + r.units,
-          r.mine
-            ? html`<div class="stack"><div><b>${r.code} · ${r.reference}</b><p>${r.method} 通知 ${r.notify || '现场核实'} · 确认 ${r.confirmer || '现场核实'}</p>${r.note}</div>
-        ${r.stage !== 'done' && button('progress', '登记结果', 'primary', 'edit', r.id)}</div>`
-            : button('claim', '认领任务', 'soft', 'plus', r.id),
+          html`<div class="stack">
+          ${r.mine && html`<div><b>${r.code} · ${r.reference}</b><p>${r.method} 通知 ${r.notify || '现场核实'} · 确认 ${r.confirmer || '现场核实'}</p>${r.note}</div>`}
+          ${r.split && balance(r.split)}
+          ${r.split?.incoming.length > 0 && html`<b>有 ${r.split.incoming.length} 批待你核收</b>`}
+          ${!r.split && (r.mine ? r.stage !== 'done' && button('progress', '登记结果', 'primary', 'edit', r.id) : button('claim', '认领任务', 'soft', 'plus', r.id))}
+          ${r.quantified && !['done', 'issue'].includes(r.stage) && button('split', '分批办理', 'light', 'switch', r.id)}</div>`,
           pill(r.status, r.stage === 'issue'),
         ),
       ),

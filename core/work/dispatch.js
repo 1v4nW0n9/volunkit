@@ -20,7 +20,7 @@ function loads(report, grants, batchId, now) {
     const active = new Set(workers(grants, batchId, area.name, now).map((g) => g.actor))
     for (const row of area.rows) {
       const { owner, stage } = row.task
-      if (stage === 'done') continue
+      if (stage === 'done' || row.movements) continue
       if (!people.has(owner))
         people.set(owner, {
           area: area.name,

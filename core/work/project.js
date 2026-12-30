@@ -1,5 +1,6 @@
 const { ensure, keys, copy, integer, oneOf, identifier } = require('../validate')
-const { label, newTask, progress } = require('../service')
+const { operations, quantified, move, recordResult } = require('./fulfillment')
+const { label, newTask } = require('../service')
 const {
   sameArea,
   FORMAT,
@@ -138,6 +139,7 @@ function purge(batch, cmd, revision) {
 function edit(batch, kind, cmd, revision) {
   const row = batch[kind].find((r) => r.id === cmd.id)
   ensure(row, 'ROW', '未找到这条记录')
+  ensure(!row.movements, 'HANDOVER', '分批记录需保留完整凭据，不能更正或排除原需求')
   const prefix = `${names[kind]}第 ${row.id} 条 · `
   row.version = revision
   if (cmd.type === 'restore') {
@@ -205,7 +207,10 @@ function work(batch, cmd, revision, ctx, report) {
   const area = cmd.type === 'assignArea' || handover
   const targets = report.ready.filter((r) =>
     area
-      ? sameArea(r.area, cmd.area) && r.task.stage !== 'done' && (!handover || r.task.owner === cmd.from)
+      ? !r.movements &&
+        sameArea(r.area, cmd.area) &&
+        r.task.stage !== 'done' &&
+        (!handover || r.task.owner === cmd.from)
       : r.id === cmd.id,
   )
   ensure(targets.length, 'TASK', '请先核对记录并确保有可用任务')
@@ -214,10 +219,16 @@ function work(batch, cmd, revision, ctx, report) {
   for (const item of targets) {
     const row = records.get(item.id),
       task = row.task
+    if (operations.includes(cmd.type)) {
+      ensure(quantified(batch.plan), 'MODULE', '仅物资或资源需求支持分批办理')
+      message = move(row, cmd, revision, ctx, item.units)
+      continue
+    }
+    ensure(!row.movements, 'HANDOVER', '分批需求请按发出记录登记实收')
     if (cmd.type === 'progress') {
-      row.task = progress(task, cmd, ctx)
+      row.task = recordResult(batch.plan, item, cmd, ctx)
       const delivery = row.task.delivery
-      message = `需求 ${item.id} · ${status(batch.plan, task.stage)} → ${status(batch.plan, cmd.stage)}${delivery?.note ? ' · ' + delivery.note.replace(/\n/g, ' ') : ''}`
+      message = `需求 ${item.id} · ${status(batch.plan, task.stage)} → ${status(batch.plan, cmd.stage)}${delivery?.received ? ' · 实收 ' + delivery.received : ''}${delivery?.note ? ' · ' + delivery.note.replace(/\n/g, ' ') : ''}`
     } else {
       ensure(task.stage !== 'done', 'TASK', '已完成的任务不能再指派')
       if (cmd.type === 'claim') ensure(!task.owner, 'TASK', '任务已被认领')
@@ -268,7 +279,9 @@ function change(project, cmd, ctx) {
   } else {
     const previous = batchOf(project, cmd.batchId)
     const reportFor = ctx.reportFor || inspect
-    const task = ['assignArea', 'assign', 'claim', 'progress', 'handover'].includes(cmd.type)
+    const task = ['assignArea', 'assign', 'claim', 'progress', 'handover', ...operations].includes(
+      cmd.type,
+    )
     // Task updates touch assignment/receipt and version only. The original
     // validated roster, shift arrays and immutable demand fields stay shared.
     batch = task

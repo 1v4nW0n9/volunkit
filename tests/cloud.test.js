@@ -343,7 +343,7 @@ test('500-row handoff keeps the active queue and exceptions through SQLite, WeCh
   await send('staff', 'workspaceAct', {
     epoch: w.epoch,
     revision: w.revision,
-    operation: { type: 'progress', stage: 'done', id: 1, confirmedBy: '确认1' },
+    operation: { type: 'progress', stage: 'done', id: 1, confirmedBy: '确认1', received: 2 },
   })
   const returned = restore((await send('operator', 'workspaceExport')).project)
   assert.equal(returned.id, p.id)

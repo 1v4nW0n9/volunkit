@@ -5,6 +5,7 @@ const { ensure, keys, integer } = require('../core/validate')
 const { label } = require('../core/service')
 const { MAX_INTAKE } = require('./intake')
 const { normalize } = require('../core/work/plan')
+const { involved } = require('../core/work/fulfillment')
 const { grantScope, roles, personal } = require('../core/work/access')
 
 const random = () => randomBytes(32).toString('base64url')
@@ -136,7 +137,7 @@ function registry(db, adminKey) {
         .all()
         .some((row) => used(parse(row))) ||
       project.batches.some((b) =>
-        b.demands.some((row) => normalize(row.task.owner) === normalize(actor)),
+        b.demands.some((row) => involved(row, actor) || normalize(row.task.owner) === normalize(actor)),
       )
     ensure(
       !inherited || input.bind === true,

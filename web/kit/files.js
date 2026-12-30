@@ -195,7 +195,15 @@ function printPages(project, batch, rows, totals = false) {
         r.resource,
         r.units,
         r.task.owner || ' ',
-        [r.values.method, status(plan, r.task.stage)].filter(Boolean).join(' · '),
+        [
+          r.values.method,
+          r.split
+            ? `分批 · 已收 ${r.split.received} · 在途 ${r.split.inTransit} · 尚未实收 ${r.split.unreceived}`
+            : status(plan, r.task.stage),
+          r.task.delivery?.received && !r.split ? '实收 ' + r.task.delivery.received : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
         html`<span class="signature">${r.task.stage === 'done' ? '✓' : ''}</span>`,
       ]),
     )}

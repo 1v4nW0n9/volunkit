@@ -652,3 +652,79 @@ test('offline save offers a plain restorable backup when the last handoff has be
   await page.reload()
   await openFile(page, saved)
 })
+test('two senders and a receiver each use their own links for partial handoff', async ({
+  page: p,
+  browser,
+}) => {
+  const team = await service()
+  const devices = []
+  try {
+    await signIn(p, team)
+    const ctx = { actor: '筹备', now: Date.now() }
+    const project = create(
+      {
+        id: 'supply_web',
+        name: '物资',
+        teamKey: 'supply',
+        team: '互助队',
+        title: '区域支持',
+        color: '#116654',
+        plan: defaults('resources'),
+      },
+      ctx,
+    )
+    const initial = change(
+      project,
+      {
+        type: 'add',
+        batchId: 1,
+        kind: 'demands',
+        source: 'desk',
+        values: {
+          code: 'R01',
+          reference: '受益方代号甲',
+          resource: '饮用水',
+          quantity: '100',
+          area: '东线',
+        },
+      },
+      ctx,
+    )
+    await openFile(p, initial)
+    const links = []
+    for (const actor of ['发出甲', '发出乙', '接收岗'])
+      links.push(await invite(p, 'worker', actor, '东线'))
+    const move = async (index, action, amount, to) => {
+      const device = await browser.newPage({ viewport: { width: 375, height: 800 } })
+      devices.push(device)
+      await device.goto(links[index])
+      await expect(device.locator('main')).not.toContainText('受益方代号甲')
+      await click(device, 'split')
+      await field(device, 'action').selectOption(action)
+      if (to) await field(device, 'to').fill(to)
+      await field(device, 'quantity').fill(String(amount))
+      await submit(device)
+      await expect(device.locator('dialog')).toBeHidden()
+      return device
+    }
+    const first = await move(0, 'pledge', 60)
+    await move(1, 'pledge', 40)
+    await click(first, 'refresh')
+    await click(first, 'split')
+    await field(first, 'action').selectOption('ship')
+    await field(first, 'to').fill('接收岗')
+    await field(first, 'quantity').fill('40')
+    await submit(first)
+    await expect(first.locator('main')).toContainText('在途 40')
+    const receiver = await move(2, 'receive', 35)
+    await expect(receiver.locator('main')).toContainText('在途 5 · 已收 35')
+    await expect(receiver.locator('main')).not.toContainText('受益方代号甲')
+    await click(p, 'refresh')
+    await click(p, 'save')
+    const file = restore(await takeDownload(p))
+    expect(inspect(file.batches[0]).ready[0].split.unreceived).toBe(65)
+  } finally {
+    for (const d of devices) await d.close()
+    await team.close()
+  }
+})

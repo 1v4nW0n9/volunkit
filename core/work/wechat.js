@@ -7,6 +7,7 @@ const { memberOf } = require('../rules')
 const { batchOf, change } = require('./project')
 const { inspect, reports } = require('./inspect')
 const { loads, authorizeHandover } = require('./dispatch')
+const { involved } = require('./fulfillment')
 const { normalize, sameArea } = require('./plan')
 const { restore } = require('./portable')
 const { summary, scopedView, scopedChange, grantScope, reviewRows } = require('./access')
@@ -178,12 +179,12 @@ function grantMember(state, ctx, input) {
     sameArea(grant.area, scope.area)
   if (
     !unchanged &&
-    (others.length || w.project.batches.some((b) => b.demands.some((row) => row.task.owner === actor)))
+    (others.length || w.project.batches.some((b) => b.demands.some((row) => involved(row, actor))))
   ) {
     const count =
       role === 'worker'
         ? inspect(batchOf(w.project, scope.batchId)).ready.filter(
-            (row) => sameArea(row.area, scope.area) && row.task.owner === actor,
+            (row) => sameArea(row.area, scope.area) && involved(row, actor),
           ).length
         : 0
     ensure(

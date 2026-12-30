@@ -341,6 +341,44 @@ Page({
         operation,
       })
   },
+  async movement(e) {
+    const w = this.data.workspace
+    const { id, type, shipment } = e.currentTarget.dataset
+    const row = w.rows.find((r) => r.id === Number(id))
+    if (!row) return
+    const label = { pledge: '承诺', withdraw: '撤回未发', ship: '发出', receive: '实收' }[type]
+    const entry = { type, id: row.id }
+    let detail = ''
+    if (type === 'receive') {
+      const parcel = row.split.incoming.find((s) => s.shipment === Number(shipment))
+      if (!parcel) return
+      entry.shipment = parcel.shipment
+      detail = ' · #' + parcel.shipment + ' ' + parcel.from + ' → ' + w.actor
+    }
+    if (type === 'ship') {
+      entry.to = await input('接收方代号', '请核对对方的执行人代号')
+      if (!entry.to) return
+      detail = ' · ' + w.actor + ' → ' + entry.to
+    }
+    const value = await input('本次' + label + '数量', '按实际数量登记，须为正整数')
+    if (!value) return
+    entry.quantity = Number(value)
+    if (!Number.isSafeInteger(entry.quantity) || entry.quantity < 1)
+      return app.error(this, '数量须为正整数')
+    if (
+      await ask(
+        '确认' + label,
+        row.resource + ' × ' + entry.quantity + detail + '。分批记录不能整单改派或重置。',
+      )
+    )
+      return this.send({
+        type: 'workspaceAct',
+        revision: w.revision,
+        epoch: w.epoch,
+        page: w.page,
+        operation: entry,
+      })
+  },
   async task(e) {
     const { id, stage } = e.currentTarget.dataset
     const workspace = this.data.workspace
@@ -352,7 +390,17 @@ Page({
       operation.note = await input('登记异常', '说明需协调的事项，勿填敏感信息')
       if (operation.note === null) return
     }
-    if (stage === 'done') operation.confirmedBy = row.confirmer
+    if (stage === 'done') {
+      operation.confirmedBy = row.confirmer
+      if (row.quantified) {
+        operation.confirmedBy = await input('实际接收方代号', '请核实后填写', row.confirmer)
+        if (!operation.confirmedBy) return
+        const quantity = await input('整单实收数量', '未收齐请登记异常或分批办理')
+        if (!quantity) return
+        operation.received = Number(quantity)
+        if (operation.received !== row.units) return app.error(this, '尚未收齐，请登记异常或分批办理')
+      }
+    }
     const action = {
       claim: '认领任务',
       active: '开始执行',

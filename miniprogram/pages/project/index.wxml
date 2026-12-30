@@ -142,13 +142,24 @@
         <view class="copy space">{{item.code}} · {{item.reference}} {{item.method}}</view>
         <view class="sub">通知 {{item.notify||'现场核对'}} · 确认 {{item.confirmer||'现场核对'}}</view>
         <view class="copy" wx:if="{{item.note}}">{{item.note}}</view>
-        <view class="actions" wx:if="{{item.stage!=='done'}}">
+        <view class="actions" wx:if="{{item.stage!=='done'&&!item.split}}">
           <button wx:if="{{item.stage!=='active'}}" class="soft small" data-id="{{item.id}}" data-stage="active" bindtap="task">开始</button>
           <button class="soft small" data-id="{{item.id}}" data-stage="issue" bindtap="task">异常</button>
           <button class="btn small" data-id="{{item.id}}" data-stage="done" bindtap="task">确认完成</button>
         </view>
       </view>
-      <button wx:else class="soft space" data-id="{{item.id}}" data-stage="claim" bindtap="task">认领任务</button>
+      <button wx:elif="{{!item.split}}" class="soft space" data-id="{{item.id}}" data-stage="claim" bindtap="task">认领任务</button>
+      <block wx:if="{{item.split}}">
+        <view class="sub space">已承诺 {{item.split.pledged}} · 待认领 {{item.split.unclaimed}} · 认领待发 {{item.split.unshipped}}</view>
+        <view class="sub">在途 {{item.split.inTransit}} · 已收 {{item.split.received}} · 尚未实收 {{item.split.unreceived}}</view>
+        <view wx:if="{{item.split.available}}" class="copy">本人待发 {{item.split.available}}</view>
+        <view class="actions" wx:if="{{item.split.available}}">
+          <button bindtap="movement" data-type="ship" data-id="{{item.id}}" class="btn small" disabled="{{busy}}">发出</button>
+          <button bindtap="movement" data-type="withdraw" data-id="{{item.id}}" class="soft small" disabled="{{busy}}">撤回未发</button>
+        </view>
+        <button wx:for="{{item.split.incoming}}" wx:for-item="parcel" wx:key="shipment" bindtap="movement" data-type="receive" data-id="{{item.id}}" data-shipment="{{parcel.shipment}}" class="btn space" disabled="{{busy}}">核收 #{{parcel.shipment}} · {{parcel.from}} · 在途 {{parcel.remaining}}</button>
+      </block>
+      <button wx:if="{{item.quantified && item.stage!=='done' && item.stage!=='issue' && (!item.split||item.split.unclaimed)}}" bindtap="movement" data-type="pledge" data-id="{{item.id}}" class="soft space" disabled="{{busy}}">分批承诺</button>
     </view>
   </block>
   <view wx:if="{{workspace&&workspace.role!=='admin'}}" class="panel">

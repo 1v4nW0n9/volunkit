@@ -620,3 +620,69 @@ test('native administrator can transfer to another qualified owner and archive w
   assert.equal(home.page.data.events[0].id, id)
   assert.match(home.render().text, /已取消/)
 })
+test('compiled WeChat project page records a shipment and reveals the receipt button only to its recipient', async () => {
+  const { defaults } = require('../core/work/plan')
+  const { create, change } = require('../core/work/project')
+  const mini = miniRuntime(path.join(local, 'miniprogram'))
+  const { api } = mini.app
+  const team = mini.app.site.config.team
+  const who = { now: Date.now(), actor: '协调员' }
+  const p = create(
+    {
+      id: 'mini_parcel',
+      teamKey: team.key,
+      team: team.brand.team,
+      color: team.theme.primary,
+      title: '交接',
+      name: '资源',
+      plan: defaults('resources'),
+    },
+    who,
+  )
+  const project = change(
+    p,
+    {
+      type: 'add',
+      batchId: 1,
+      source: 'desk',
+      kind: 'demands',
+      values: { code: 'R01', reference: '需求代号甲', resource: '水', area: '一组', quantity: '100' },
+    },
+    who,
+  )
+  api.select('admin')
+  let w = (await api.call({ type: 'workspaceInstall', project })).workspace
+  for (const [userId, actor] of [
+    ['member', '甲'],
+    ['owner', '乙'],
+  ]) {
+    w = (
+      await api.call({
+        type: 'workspaceGrant',
+        role: 'worker',
+        batchId: 1,
+        actor,
+        userId,
+        area: '一组',
+        accessVersion: w.accessVersion,
+      })
+    ).workspace
+  }
+  api.select('member')
+  const sender = await mini.open('project')
+  assert.match(sender.render().text, /分批承诺/)
+  mini.answers.push('60')
+  await sender.tap('movement', { type: 'pledge', id: 1 })
+  assert.match(sender.render().text, /本人待发 60/)
+  mini.answers.push('乙', '40')
+  await sender.tap('movement', { type: 'ship', id: 1 })
+  assert.match(sender.render().text, /在途 40/)
+  assert.doesNotMatch(sender.render().text, /核收 #/)
+  api.select('owner')
+  const receiver = await mini.open('project')
+  assert.match(receiver.render().text, /核收 #4/)
+  assert.doesNotMatch(receiver.render().text, /需求代号甲/)
+  mini.answers.push('35')
+  await receiver.tap('movement', { type: 'receive', id: 1, shipment: 4 })
+  assert.match(receiver.render().text, /在途 5 · 已收 35/)
+})

@@ -163,6 +163,10 @@ function returnsTo(current, travel, incoming) {
           updated &&
             updated.source === row.source &&
             updated.line === row.line &&
+            (!row.movements ||
+              (updated.movements &&
+                same(updated.movements.slice(0, row.movements.length), row.movements) &&
+                same(row.values, updated.values))) &&
             (updated.version > origin.revision || same(updated, row)),
           'BRANCH',
           '缺少原有明细或行版本不连续',

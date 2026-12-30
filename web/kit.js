@@ -8,6 +8,7 @@ const { board, menu, filtered } = require('./kit/board')
 const { showBrand, createForm, settings, editForm, shiftForm, progressForm } = require('./kit/editor')
 const { importForm, exportForm, print } = require('./kit/files')
 const online = require('./kit/online')
+const { movementForm } = require('./kit/fulfillment')
 const { handover } = require('./kit/team')
 const { ensure, RuleError } = require('../core/validate')
 const { label } = require('../core/service')
@@ -540,6 +541,14 @@ const actions = {
     ),
   printTotals: () => print(ui.project, current(), inspect(current()).ready, true),
   progress: taskProgress,
+  split: (key) =>
+    movementForm(
+      ui.project
+        ? inspect(current()).ready.find((r) => r.id === +key)
+        : ui.remote.rows.find((r) => r.id === +key),
+      ui,
+      mutate,
+    ),
   assign: (key) =>
     form('分配任务', field('owner', '负责人代号（清空可解除）', selected(key).task.owner), '确认', (f) =>
       mutate({ type: 'assign', id: +key, owner: f.owner }),
@@ -548,7 +557,7 @@ const actions = {
     form(
       '分工 · ' + area,
       html`<div class="stack">
-    <p>覆盖本组全部未完成任务的负责人，包括当前筛选未显示的任务。线上协作时，请使用执行人入口对应的代号。</p>
+    <p>覆盖本组全部未完成的整单任务，包括当前筛选未显示的任务。分批交接另行办理。线上协作时，请使用执行人入口对应的代号。</p>
     ${field('owner', '负责人代号（清空可解除）')}</div>`,
       '确认整组分工',
       (f) => mutate({ type: 'assignArea', area, owner: f.owner }),

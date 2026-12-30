@@ -4,6 +4,7 @@ const personal = ['desk', 'planner', 'reviewer', ...steps]
 const { defaults, forms, table, status, sameArea, MAX_AUDIT } = require('./plan')
 const { inspect, reports } = require('./inspect')
 const { change, batchOf } = require('./project')
+const { operations, quantified, summaryFor } = require('./fulfillment')
 const { ledger } = require('./shifts')
 
 const roles = {
@@ -192,14 +193,18 @@ function scopedView(project, grant, now, reportFor = inspect) {
   const rows = []
   for (const row of reportFor(batch).ready) {
     if (!sameArea(row.area, grant.area) || (row.task.owner && row.task.owner !== grant.actor)) continue
-    const mine = row.task.owner === grant.actor
+    const split = row.movements ? summaryFor(row, grant.actor) : null
+    if (split && !split.participant && !split.unclaimed && !split.incoming.length) continue
+    const mine = row.task.owner === grant.actor || !!split?.participant
     const { stage } = row.task
     if (!mine && stage === 'done') continue
     rows.push({
       id: row.id,
       mine,
       stage,
-      status: status(plan, stage),
+      status: split && stage !== 'done' ? '分批交付中' : status(plan, stage),
+      ...(split ? { split } : {}),
+      ...(quantified(plan) ? { quantified: true } : {}),
       resource: row.resource,
       units: row.units,
       ...(mine
@@ -282,16 +287,42 @@ function scopedChange(project, grant, input, ctx) {
     return staffChange(project, grant, input, actor, batch)
   if (grant.role === 'intake') return submit(project, input, actor, batch)
   ensure(
-    grant.role === 'worker' && ['claim', 'progress'].includes(input.type),
+    grant.role === 'worker' && ['claim', 'progress', ...operations].includes(input.type),
     'ACCESS',
     '仅可认领或登记自己的任务',
   )
+  const row = actor.reportFor(batch).ready.find((r) => r.id === input.id)
+  if (operations.includes(input.type)) {
+    keys(
+      input,
+      [
+        'type',
+        'id',
+        'quantity',
+        ...(input.type === 'ship' ? ['to'] : input.type === 'receive' ? ['shipment'] : []),
+      ],
+      '个人分批操作',
+    )
+    ensure(
+      row && sameArea(row.area, grant.area) && (!row.task.owner || row.task.owner === grant.actor),
+      'ACCESS',
+      '仅可办理本组可认领的需求',
+    )
+    if (input.type === 'receive')
+      ensure(
+        row.movements?.some(
+          (m) => m.type === 'ship' && m.revision === input.shipment && m.to === grant.actor,
+        ),
+        'ACCESS',
+        '仅指定接收人可以确认这批交接',
+      )
+    return { project: change(project, { ...input, batchId }, actor), result: {} }
+  }
   keys(
     input,
-    input.type === 'claim' ? ['type', 'id'] : ['type', 'id', 'stage', 'note', 'confirmedBy'],
+    input.type === 'claim' ? ['type', 'id'] : ['type', 'id', 'stage', 'note', 'confirmedBy', 'received'],
     '任务操作',
   )
-  const row = actor.reportFor(batch).ready.find((r) => r.id === input.id)
   ensure(
     row && sameArea(row.area, grant.area) && (input.type === 'claim' || row.task.owner === grant.actor),
     'ACCESS',
