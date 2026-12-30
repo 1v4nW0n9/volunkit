@@ -2,6 +2,12 @@
 
 [配置手册](docs/configuration.md) · [架构与扩展](docs/architecture.md) · [数据与安全](SECURITY.md)
 
+## 反馈问题或分享模板
+
+欢迎用内置样例复现问题，在 Issue 中写明版本、使用方式、角色、操作步骤、预期和实际结果。分享业务模板时，请附上虚构的演练数据、处理例外的方法，以及一条其他团队能独立验证的验收步骤。
+
+Issue、PR、附件和提交历史对所有人可见。请勿上传真实名单、地址、邀请链接、登录码、交接文件、数据库、私有配置或未脱敏的截图。提交前也请检查 Git 作者邮箱，想隐藏个人邮箱的贡献者可以使用 [GitHub 的 noreply 地址](https://docs.github.com/zh/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address)。安全问题请按[私密报告说明](SECURITY.md#报告问题)处理。
+
 ## 开始开发
 
 建议安装 Node.js 24 LTS 和随附的 npm。首次安装依赖需要访问 npm 仓库。根目录、云函数和[可选的第三方实验](labs/reuse/README.md)各自拥有锁文件。

@@ -23,8 +23,17 @@ project.private.config.json
 *.log
 *.zip
 *.csv
+*.tsv
+*.xls
 *.xlsx
+*.xlsm
+*.ods
 *.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.bak
 admin.txt
 VolunKit-*.json
 VolunKit-*.html
