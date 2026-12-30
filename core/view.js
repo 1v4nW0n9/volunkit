@@ -2,6 +2,8 @@ const { checkContext, userFor } = require('./engine')
 const { copy, localTime, ensure } = require('./validate')
 const r = require('./rules')
 const service = require('./service')
+const { card } = require('./activity-card')
+const { paginate, agenda } = require('./activity-pages')
 const { handoffRow } = require('./event-helpers')
 const { grantFor } = require('./work/wechat')
 
@@ -28,7 +30,7 @@ function roster(state, event) {
     }))
 }
 
-function projectEvent(state, ctx, event, user, token) {
+function projectEvent(state, ctx, event, user, token, brief = false) {
   const { now } = ctx
   const { stage, shift, rules: policy } = event
   const status = r.status(state, event, now)
@@ -36,13 +38,14 @@ function projectEvent(state, ctx, event, user, token) {
   const mine = r.participant(event, user.id)
   const reservation = r.booking(event, user.id)
   const invited = r.hasInvite(event, token)
-  const reason = r.reasonFor(() => r.checkStaff(state, event, user, now))
-  const mayBook = r.reasonFor(() => r.checkBooking(state, event, user, token, now))
-  const startReason = r.reasonFor(() => r.mayStart(state, event, ctx))
+  const reason = brief ? '' : r.reasonFor(() => r.checkStaff(state, event, user, now))
+  const mayBook = brief ? '' : r.reasonFor(() => r.checkBooking(state, event, user, token, now))
+  const startReason = brief ? '' : r.reasonFor(() => r.mayStart(state, event, ctx))
   const onSite = ['checkin', 'running'].includes(stage)
   const paper = r.paperWindow(event, now)
   const transferable = r.transferable(event)
-  const beginReason = r.reasonFor(() => r.mayBegin(state, event, ctx))
+  const beginReason =
+    brief && stage !== 'checkin' ? '' : r.reasonFor(() => r.mayBegin(state, event, ctx))
   const can = {
     review:
       user.admin && stage === 'pending' && user.id !== event.ownerId && user.id !== event.creatorId,
@@ -54,18 +57,18 @@ function projectEvent(state, ctx, event, user, token) {
       !!event.handoff &&
       ![event.ownerId, event.handoff.to].includes(user.id),
     substitute: own && onSite && now < r.endTime(event),
-    begin: own && !beginReason,
+    begin: own && stage === 'checkin' && !beginReason,
     delay: own && stage === 'checkin' && now < r.endTime(event),
     backfill: own && (onSite || stage === 'closed'),
     resubmit: own && stage === 'returned',
-    enroll: !reason,
+    enroll: !brief && !reason,
     withdraw: !!mine && stage === 'published',
     assign: own && policy.staff.signup === 'assigned' && status.live && !status.staff.full,
     confirm: r.canConfirm(event, user, status.opening),
-    book: !mayBook,
+    book: !brief && !mayBook,
     release: !!reservation && stage === 'published',
     share: ['scheduled', 'open', 'full'].includes(status.opening) && r.canShare(event, user),
-    start: own && !startReason,
+    start: !brief && own && !startReason,
     openPaper: own && paper && stage === 'published',
     beginPaper: own && paper && stage === 'checkin',
     renewCode: own && onSite && now < r.endTime(event),
@@ -138,6 +141,7 @@ function projectEvent(state, ctx, event, user, token) {
     delete status.recruiting
     if (!['scheduled', 'open', 'full', 'closed'].includes(status.opening)) status.opening = 'paused'
   }
+  if (brief) return card(dto, shift.participants)
   if (can.share) dto.shareToken = shift.invite
   if (showRoster) {
     if (event.paperStart)
@@ -190,51 +194,80 @@ function projectEvent(state, ctx, event, user, token) {
 
 // Build a fresh allow-list projection. In particular never return the raw shift,
 // invitations for other events, audit trail, or other members' attendance codes.
-function project(state, ctx, token, activeOnly = false) {
+function recordInfo({ number, name, title, template, startsAt, minutes, cardName, approvedAt }) {
+  return {
+    number,
+    name,
+    title,
+    template,
+    start: localTime(startsAt),
+    minutes,
+    cardName,
+    approved: localTime(approvedAt),
+  }
+}
+function messageInfo({ id, at, title, body, read, eventId }) {
+  return { id, time: localTime(at), title, body, read, eventId }
+}
+function project(state, ctx, token, activeOnly = false, screen = undefined) {
   checkContext(state, ctx)
   const user = userFor(state, ctx)
-  const visible = state.events.filter((e) => r.canSee(e, user, token))
-  const archived = (e) => ['closed', 'cancelled'].includes(e.stage)
-  const events = visible
-    .filter((e) => !activeOnly || !archived(e))
-    .sort((a, b) => a.startsAt - b.startsAt)
-    .map((e) => projectEvent(state, ctx, e, user, token))
-  const records = state.records
-    .filter((row) => row.userId === user.id)
-    .map(({ number, name, title, template, startsAt, minutes, cardName, approvedAt }) => ({
-      number,
-      name,
-      title,
-      template,
-      start: localTime(startsAt),
-      minutes,
-      cardName,
-      approved: localTime(approvedAt),
-    }))
-  const messages = state.messages
-    .filter((m) => m.to === user.id)
-    .map(({ id, at, title, body, read, eventId }) => ({
-      id,
-      time: localTime(at),
-      title,
-      body,
-      read,
-      eventId,
-    }))
   const result = {
     me: user,
     activeOnly,
-    historyCount: visible.filter(archived).length,
-    events,
-    records,
-    messages,
-    unread: messages.filter((m) => !m.read).length,
-    totalMinutes: records.reduce((sum, row) => sum + row.minutes, 0),
+    historyCount: 0,
+    events: [],
+    records: [],
+    messages: [],
+    unread: 0,
+    totalMinutes: 0,
     canCreate: r.hasRole(user, 'owner'),
     canWork: user.admin || !!grantFor(state, user, ctx.now)?.enabled,
     canApply: ['visitor', 'declined'].includes(user.status),
+    ...(screen ? { paging: {} } : {}),
   }
-  if (user.admin) result.members = state.members
+  if (screen && screen.kind !== 'home') {
+    if (screen.kind === 'event') {
+      const current = state.events.find((e) => e.id === screen.id)
+      if (current && r.canSee(current, user, token))
+        result.events = [projectEvent(state, ctx, current, user, token)]
+    } else if (screen.kind === 'members' && user.admin) {
+      const staff = [...state.members].sort(
+        (a, b) => Number(b.status === 'applying') - Number(a.status === 'applying'),
+      )
+      paginate(result, 'members', staff, screen)
+    }
+    return copy(result)
+  }
+  const visible = state.events.filter((e) => r.canSee(e, user, token))
+  const records = state.records.filter((row) => row.userId === user.id)
+  const messages = state.messages.filter((m) => m.to === user.id)
+  result.unread = messages.filter((m) => !m.read).length
+  result.totalMinutes = records.reduce((sum, row) => sum + row.minutes, 0)
+  if (screen) {
+    agenda(
+      result,
+      visible.map((e) => projectEvent(state, ctx, e, user, token, true)),
+      screen,
+    )
+    paginate(result, 'records', records, screen, recordInfo)
+    paginate(result, 'messages', messages, screen, messageInfo)
+    if (user.admin)
+      Object.assign(result, {
+        applications: state.members.filter((m) => m.status === 'applying').length,
+      })
+  } else {
+    // Older clients and the offline rehearsal still use the full view.
+    const archived = (e) => ['closed', 'cancelled'].includes(e.stage)
+    result.historyCount = visible.filter(archived).length
+    result.events = visible
+      .filter((e) => !activeOnly || !archived(e))
+      .sort((a, b) => a.startsAt - b.startsAt)
+      .map((e) => projectEvent(state, ctx, e, user, token))
+    result.records = records.map(recordInfo)
+    result.messages = messages.map(messageInfo)
+    if (user.admin) Object.assign(result, { members: state.members })
+  }
   return copy(result)
 }
 

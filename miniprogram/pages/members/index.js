@@ -3,6 +3,16 @@ const app = getApp()
 
 Page({
   ...pageBase(),
+  screen() {
+    return { kind: 'members', members: this.data.view?.paging?.members?.page || 0 }
+  },
+  async turnPage(event) {
+    const result = await app.run(this, {
+      type: 'view',
+      screen: { kind: 'members', members: Number(event.currentTarget.dataset.page) },
+    })
+    if (result) wx.pageScrollTo({ scrollTop: 0, duration: 0 })
+  },
   onView(view) {
     if (!view.me.admin) return this.setData({ error: '需要管理权限' })
     this.setData({ selected: null })

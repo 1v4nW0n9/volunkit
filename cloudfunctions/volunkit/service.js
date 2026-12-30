@@ -130,6 +130,8 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
         }
         const slots = []
         if (!readOnly(input?.type) || (input.type === 'workspaceView' && admin)) slots.push('audit')
+        if (input?.type === 'view' && ['event', 'compose', 'members'].includes(input.screen?.kind))
+          return snapshot(stored)
         if (!workspace) {
           if (input?.type !== 'projectExport') slots.push('records')
           if (!['projectExport', 'report'].includes(input?.type)) slots.push('messages')

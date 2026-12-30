@@ -9,6 +9,9 @@ Page({
     this.invitation = query.token || ''
     this.setData({ direct: getCurrentPages().length === 1 })
   },
+  screen() {
+    return { kind: 'event', id: this.eventId }
+  },
   onView(view) {
     const item = view.events.find((e) => e.id === this.eventId)
     this.setData({ event: item || null })

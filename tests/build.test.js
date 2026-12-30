@@ -245,7 +245,7 @@ test('native cloud build carries an invitation but never sends an identity or gr
   assert.doesNotMatch(home.render().text, /切换|本机演示|活动招募|管理权限/)
   const p = await mini.open('event', { id: 'missing', token: 'fake-token' })
   assert.match(p.render().text, /本场活动不可见/)
-  assert.deepEqual(sent, { type: 'view', token: 'fake-token' })
+  assert.deepEqual(sent, { type: 'view', token: 'fake-token', screen: { kind: 'event', id: 'missing' } })
   assert.equal(mini.app.api.select, undefined)
 })
 
@@ -743,4 +743,67 @@ test('compiled WeChat owner can reconcile a paper-only event using the same cloc
   assert.equal(p.page.data.event.began, start)
   await p.tap('action', { action: 'close' })
   assert.equal(p.page.data.event.stage, 'closed')
+})
+test('compiled mini program pages show independent event, directory, inbox and service result pages with full counts', async () => {
+  const { fixture } = require('./fixture')
+  const f = fixture()
+  f.open()
+  f.act('owner', 'start')
+  f.kickoff()
+  f.act('owner', 'settle', { userId: 'member', minutes: 90 })
+  const state = f.state()
+  const activity = state.events.find((e) => e.id === f.family)
+  const rows = Array.from({ length: 24 }, (_, i) => i)
+  const member = state.members.find((m) => m.id === 'member')
+  const record = state.records[0]
+  state.events = rows.map((i) => ({ ...copy(activity), id: 'event' + i, title: '第' + i + '场' }))
+  state.members = rows.map((i) => ({
+    ...copy(member),
+    id: i ? 'm' + i : 'member',
+    name: '第' + i + '人',
+  }))
+  state.records = rows.map((i) => ({ ...record, title: '服务' + i, number: 'N' + i }))
+  state.messages = rows.map((i) => ({
+    id: 'msg' + i,
+    to: 'member',
+    eventId: 'event' + i,
+    at: f.now(),
+    title: '通知' + i,
+    body: '模拟',
+    read: false,
+  }))
+  let admin = false
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init: () => {},
+    callFunction: async ({ data }) => {
+      const ctx = { config: f.config, actorId: 'member', admin, now: f.now() }
+      const result = request(state, ctx, data)
+      return { result: result.reply }
+    },
+  })
+  const home = await mini.open('home')
+  assert.match(home.render().text, /第0场.*1 \/ 2 · 共 24 条/)
+  await home.tap('turnPage', { list: 'events', page: 1 })
+  assert.match(home.render().text, /第20场.*2 \/ 2 · 共 24 条/)
+  await home.tap('tab', { key: 'inbox' })
+  assert.match(home.render().text, /24 未读.*通知0/)
+  await home.tap('turnPage', { list: 'messages', page: 1 })
+  assert.match(home.render().text, /通知23/)
+  await home.tap('tab', { key: 'profile' })
+  assert.match(home.render().text, /36 服务小时.*24 核定记录.*服务0/)
+  await home.tap('turnPage', { list: 'records', page: 1 })
+  assert.match(home.render().text, /服务23/)
+  assert.equal(home.page.data.view.paging.events.page, 1)
+  assert.equal(home.page.data.view.paging.messages.page, 1)
+  admin = true
+  const people = await mini.open('members')
+  assert.match(people.render().text, /团队成员 · 24.*第0人/)
+  await people.tap('turnPage', { page: 1 })
+  assert.match(people.render().text, /第23人/)
+  assert.doesNotMatch(people.render().text, /第0人/)
+  const detail = await mini.open('event', { id: 'event21' })
+  assert.equal(detail.page.data.view.events.length, 1)
+  assert.equal(detail.page.data.event.title, '第21场')
+  assert.match(detail.render().text, /第21场/)
+  assert.ok(!mini.dialogs.includes('提示'))
 })

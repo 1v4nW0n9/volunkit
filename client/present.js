@@ -1,3 +1,4 @@
+const { staffActions, needsAction } = require('../core/activity-card')
 const { localTime } = require('../core/validate')
 
 function hours(minutes) {
@@ -147,7 +148,6 @@ function eventInfo(e, site) {
     : ''
   const roster = (e.roster || []).map((row) => {
     const checked = row.checkedAt !== null
-    const payable = e.own && checked && !row.outcome && ['running', 'closed'].includes(e.stage)
     const detail =
       row.status === 'replaced'
         ? '已替补 · ' + row.reason
@@ -175,9 +175,7 @@ function eventInfo(e, site) {
         .join(' · '),
       replace: e.can.substitute && row.status === 'confirmed' && (!checked || !!row.unfit),
       backfill: e.can.backfill && !checked && row.status === 'confirmed' && !row.unfit,
-      decide: e.own && row.status === 'pending' && e.status.live,
-      settle: payable && e.hourPolicy === 'approved_minutes',
-      grant: payable && !!e.grantName,
+      ...staffActions(e, row),
     }
   })
   const actionCount = roster.filter((p) => p.decide || p.settle || p.grant).length
@@ -228,17 +226,7 @@ function eventInfo(e, site) {
         : e.grantName
           ? '培训后可授予「' + e.grantName + '」'
           : '仅记录出勤',
-    task:
-      e.can.beginPaper ||
-      e.can.openPaper ||
-      e.can.begin ||
-      e.can.reviewHandoff ||
-      e.can.confirm ||
-      e.can.review ||
-      e.can.resubmit ||
-      e.can.checkin ||
-      actionCount > 0 ||
-      (e.own && e.urgent),
+    task: needsAction(e, actionCount > 0),
     archived: ['closed', 'cancelled'].includes(e.stage),
     enrolled: !!e.myParticipation || !!e.myBooking,
   }
@@ -270,7 +258,16 @@ function describe(m, team) {
 function present(view, site) {
   const { team } = site.config
   const me = describe(view.me, team)
-  const events = view.events.map((e) => eventInfo(e, site))
+  const events = view.events.map((e) =>
+    view.paging?.events
+      ? {
+          ...e,
+          badge: badge(e, team.terms),
+          when: dateInfo(e.start, e.end).when,
+          cover: site.images[e.art] || site.images[team.brand.cover],
+        }
+      : eventInfo(e, site),
+  )
   const members = (view.members || []).map((m) => describe(m, team))
   return {
     ...view,
@@ -278,10 +275,10 @@ function present(view, site) {
     events,
     members,
     hours: hours(view.totalMinutes),
-    currentCount: events.filter((e) => !e.archived).length,
-    enrolled: events.filter((e) => e.enrolled).length,
-    tasks: events.filter((e) => e.task).length,
-    applications: members.filter((m) => m.status === 'applying').length,
+    currentCount: view.currentCount ?? events.filter((e) => !e.archived).length,
+    enrolled: view.enrolled ?? events.filter((e) => e.enrolled).length,
+    tasks: view.tasks ?? events.filter((e) => e.task).length,
+    applications: view.applications ?? members.filter((m) => m.status === 'applying').length,
     records: view.records.map((r) => ({ ...r, hours: hours(r.minutes) })),
   }
 }

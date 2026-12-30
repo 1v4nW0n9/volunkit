@@ -12,33 +12,33 @@ Page({
       tabs: Object.keys(nav).map((key) => ({ key, label: nav[key] })),
     })
   },
-  refresh() {
-    return app.run(this, { type: 'view', activeOnly: this.data.filter === 'all' })
+  screen() {
+    const p = this.data.view?.paging
+    return {
+      kind: 'home',
+      filter: this.data.filter,
+      events: p?.events?.page || 0,
+      messages: p?.messages?.page || 0,
+      records: p?.records?.page || 0,
+    }
   },
   onView(view) {
     this.clearArchive()
-    this.filterEvents(view, this.data.filter)
-  },
-  filterEvents(view, filter) {
-    const events = view.events.filter((e) =>
-      filter === 'all'
-        ? !e.archived
-        : filter === 'archive'
-          ? e.archived
-          : filter === 'mine'
-            ? e.enrolled || e.own
-            : e.task,
-    )
-    this.setData({ events, filter })
+    this.setData({ events: view.events, filter: view.filter })
   },
   filterList(event) {
-    const filter = event.currentTarget.dataset.key
-    if (this.sending) return
-    if (this.data.view.activeOnly && filter !== 'all' && this.data.view.historyCount) {
-      this.setData({ filter })
-      return this.refresh()
-    }
-    this.filterEvents(this.data.view, filter)
+    return app.run(this, {
+      type: 'view',
+      screen: { ...this.screen(), filter: event.currentTarget.dataset.key, events: 0 },
+    })
+  },
+  async turnPage(event) {
+    const { list, page } = event.currentTarget.dataset
+    const result = await app.run(this, {
+      type: 'view',
+      screen: { ...this.screen(), [list]: Number(page) },
+    })
+    if (result) wx.pageScrollTo({ scrollTop: 0, duration: 0 })
   },
   tab(event) {
     this.clearArchive()
@@ -47,8 +47,6 @@ Page({
   },
   openEvent(event) {
     const id = event.currentTarget.dataset.id
-    if (!this.data.view.activeOnly && !this.data.view.events.some((e) => e.id === id))
-      return wx.showToast({ title: '活动已关闭或不可见', icon: 'none' })
     wx.navigateTo({ url: '/pages/event/index?id=' + id })
   },
   create() {

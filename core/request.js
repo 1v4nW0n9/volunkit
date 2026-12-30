@@ -1,4 +1,5 @@
 const { keys, ensure, object } = require('./validate')
+const { requestedScreen } = require('./activity-pages')
 const { execute } = require('./engine')
 const { project, serviceReport } = require('./view')
 const { fromActivity } = require('./work/activity')
@@ -52,6 +53,16 @@ function request(state, ctx, input) {
     return { state, reply: { ok: true, project: fromActivity(state, ctx, input.eventId) } }
   }
   if (token !== undefined) ensure(typeof token === 'string' && token.length <= 96, 'INVALID', '无效邀请')
+  if (type === 'report') {
+    keys(input, ['type'], '导出')
+    return { state, reply: { ok: true, csv: serviceReport(state, ctx) } }
+  }
+  // Response preferences do not change a business operation's identity.
+  const screen = requestedScreen(input.screen)
+  if (screen) {
+    input = { ...input }
+    delete input.screen
+  }
   if (type === 'view') {
     keys(input, ['type', 'token', 'activeOnly'], '查看')
     ensure(
@@ -59,11 +70,8 @@ function request(state, ctx, input) {
       'INVALID',
       '请选择查看范围',
     )
-    return { state, reply: { ok: true, view: project(state, ctx, token, input.activeOnly) } }
-  }
-  if (type === 'report') {
-    keys(input, ['type'], '导出')
-    return { state, reply: { ok: true, csv: serviceReport(state, ctx) } }
+    ensure(!screen || input.activeOnly === undefined, 'INVALID', '请选择一种查看范围')
+    return { state, reply: { ok: true, view: project(state, ctx, token, input.activeOnly, screen) } }
   }
   ensure(
     typeof type === 'string' && Object.prototype.hasOwnProperty.call(fields, type),
@@ -94,7 +102,11 @@ function request(state, ctx, input) {
   const outcome = execute(state, ctx, input)
   return {
     state: outcome.state,
-    reply: { ...outcome.result, replayed: outcome.replayed, view: project(outcome.state, ctx, token) },
+    reply: {
+      ...outcome.result,
+      replayed: outcome.replayed,
+      view: project(outcome.state, ctx, token, false, screen),
+    },
   }
 }
 

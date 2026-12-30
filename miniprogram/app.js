@@ -20,6 +20,12 @@ App({
     page.sending = true
     page.setData({ busy: true })
     if (
+      page.screen &&
+      !cmd.screen &&
+      !/^(?:workspace|archive|restoreEvent|report|projectExport)/.test(cmd.type)
+    )
+      cmd = { ...cmd, screen: page.screen() }
+    if (
       page.invitation &&
       cmd.type !== 'report' &&
       !/^(?:workspace|archive|restoreEvent)/.test(cmd.type)

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const { cloud, who, appId } = require('./cloud-simulator')
 const { localTime } = require('../core/validate')
-const { usage } = require('../cloudfunctions/volunkit/storage')
+const { usage, sizeOf } = require('../cloudfunctions/volunkit/storage')
 
 const helpers = ['helper1', 'helper2', 'helper3']
 const eventOf = (reply, id) => reply.view.events.find((e) => e.id === id)
@@ -53,12 +53,39 @@ async function complete(c, eventId, { settle = true, expected = 8 } = {}) {
   if (settle) for (const id of helpers) await call('leader', 'settle', { userId: who(id), minutes: 105 })
   await call('leader', 'close')
 }
+async function replies(c, id) {
+  const read = (screen) => c.ok('leader', 'view', screen ? { screen } : {})
+  const full = await read()
+  const home = await read({ kind: 'home' })
+  const history = await read({ kind: 'home', filter: 'archive' })
+  const offset = c.hits.length
+  const detail = await read({ kind: 'event', id })
+  assert.deepEqual(c.hits.slice(offset), ['get:deployment'])
+  assert.deepEqual(
+    detail.view.events,
+    full.view.events.filter((e) => e.id === id),
+  )
+  assert.equal(detail.view.events[0].reservations.length, 8)
+  assert.equal(home.view.events.length, 1)
+  assert.equal(home.view.unread, full.view.unread)
+  assert.equal(history.view.paging.events.total, 49)
+  assert.equal(history.view.events.length, 20)
+  assert.equal(history.view.messages.length, 20)
+  const sizes = {}
+  for (const [mode, reply] of Object.entries({ full, home, history, detail })) {
+    sizes[mode] = Math.ceil(sizeOf(reply) / 1024)
+    if (mode !== 'full') assert.ok(sizes[mode] < 64)
+  }
+  return sizes
+}
 async function series() {
   const c = await team()
   const checkpoints = []
+  let repliesKiB
   for (let i = 1; i <= 50; i++) {
     const revision = stored(c).revision
     const eventId = await prepare(c)
+    if (i === 50) repliesKiB = await replies(c, eventId)
     await complete(c, eventId)
     assert.equal(stored(c).revision - revision, 32)
     if ([1, 35, 48, 49, 50].includes(i)) checkpoints.push({ completed: i, ...capacity(c) })
@@ -85,6 +112,7 @@ async function series() {
   return {
     events: 50,
     writesPerEvent: 32,
+    repliesKiB,
     checkpoints,
     afterArchiving30: after,
     afterRestoringOne: capacity(c),

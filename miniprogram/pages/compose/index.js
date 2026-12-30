@@ -8,6 +8,9 @@ Page({
     this.eventId = query.id
     this.setData({ template: this.data.templates[0], date: '', time: '09:30', editing: !!query.id })
   },
+  screen() {
+    return this.eventId ? { kind: 'event', id: this.eventId } : { kind: 'compose' }
+  },
   onView(view) {
     if (!view.canCreate) return this.setData({ error: '仅获授权成员可以发起活动' })
     if (!this.eventId || this.data.original) return
