@@ -9,6 +9,8 @@ const { scopedView, scopedChange } = require('../core/work/access')
 const { effect, checkRevision, WINDOW } = require('../core/work/concurrency')
 const transfer = require('../core/work/transfer')
 const { registry, random, hash } = require('./members')
+const { intakeBudget } = require('./intake')
+const { RuleError } = require('../core/validate')
 const { authorizeHandover } = require('../core/work/dispatch')
 
 const sha256 = (value) => hash(value).toString('hex')
@@ -30,6 +32,7 @@ function store(file, adminKey, clock = Date.now) {
     CREATE TABLE IF NOT EXISTS recent(revision INTEGER PRIMARY KEY, target TEXT NOT NULL);
   `)
   const members = registry(db, adminKey)
+  const charge = intakeBudget(db)
   const fetchProject = () =>
     JSON.parse(db.prepare('SELECT data FROM workspace WHERE id=1').get()?.data || 'null')
   const persist = (p) => {
@@ -223,7 +226,6 @@ function store(file, adminKey, clock = Date.now) {
     if (op === 'sync') return { cursor: version(), ...(admin || grant.role === 'intake' ? { now } : {}) }
     if (op === 'logout') {
       members.logout(grant, now)
-      if (grant.auth === 'session') db.exec('UPDATE control SET cursor=cursor+1')
       return {}
     }
     let project = fetchProject(),
@@ -253,17 +255,26 @@ function store(file, adminKey, clock = Date.now) {
         result = updated.result
       }
     }
-    if (op !== 'view' && !result.replayed) db.exec('UPDATE control SET cursor=cursor+1')
+    if (!['view', 'signin'].includes(op) && !result.replayed)
+      db.exec('UPDATE control SET cursor=cursor+1')
     return { view: view(grant, project, now), result, cursor: version() }
   }
   function operate(key, body) {
     db.exec(['sync', 'view', 'download', 'preflight'].includes(body?.op) ? 'BEGIN' : 'BEGIN IMMEDIATE')
+    let charged = false
     try {
+      if (body?.op === 'apply') {
+        const now = clock()
+        charged = charge(members.authorize(key, now), body.requestId, now)
+        if (charged) db.exec('SAVEPOINT submission')
+      }
       const response = transaction(key, body)
       db.exec('COMMIT')
       return response
     } catch (error) {
-      db.exec('ROLLBACK')
+      // A refused form still consumes its attempt, but cannot leave any
+      // business writes behind. Internal failures roll everything back.
+      db.exec(charged && error instanceof RuleError ? 'ROLLBACK TO submission; COMMIT' : 'ROLLBACK')
       throw error
     }
   }

@@ -23,6 +23,8 @@ function legacyEvents(events) {
 }
 function restoreRows(raw, kind, batch, revision) {
   const enabledTable = enabled(batch.plan).includes(kind)
+  const cleared = new Set(kind === 'demands' ? batch.cleared?.map((r) => r.id) : [])
+  let expected = 1
   return list(raw, enabledTable ? MAX_ROWS : 0, '项目明细').map((data, i) => {
     const task = kind === 'demands'
     keys(
@@ -30,7 +32,8 @@ function restoreRows(raw, kind, batch, revision) {
       ['id', 'version', 'source', 'line', 'values', 'original', 'excluded', ...(task ? ['task'] : [])],
       '明细',
     )
-    ensure(data.id === i + 1 && data.version <= revision, 'FORMAT', '行号或版本不一致')
+    while (cleared.has(expected)) expected++
+    ensure(data.id === expected++ && data.version <= revision, 'FORMAT', '行号或版本不一致')
     integer(data.line, '原表行号', 0, Number.MAX_SAFE_INTEGER)
     const row = entry(batch.plan, kind, data.id, data.version, data.source, data)
     row.original = data.original === null ? null : fields(data.original, batch.plan, kind)
@@ -47,23 +50,69 @@ function restoreRows(raw, kind, batch, revision) {
   })
 }
 function restoreBatch(raw, id, rev) {
-  keys(raw, ['id', 'name', 'plan', 'demands', 'volunteers', 'hours', 'shifts', 'order'], '批次')
+  keys(
+    raw,
+    ['id', 'name', 'plan', 'demands', 'volunteers', 'hours', 'shifts', 'order', 'cleared', 'draws'],
+    '批次',
+  )
   ensure(raw.id === id, 'FORMAT', '批次编号不连续')
   const batch = emptyBatch(id, raw.name, raw.plan)
+  if (raw.cleared !== undefined) {
+    const rows = list(raw.demands, MAX_ROWS, '需求明细')
+    const removed = list(raw.cleared, MAX_AUDIT, '清理记录')
+    const used = new Set()
+    let since = 2
+    batch.cleared = removed.map((item) => {
+      keys(item, ['id', 'version'], '清理记录')
+      const id = integer(item.id, '已清理行号', 1, rows.length + removed.length)
+      ensure(!used.has(id), 'FORMAT', '不能重复清理同一行')
+      used.add(id)
+      since = integer(item.version, '清理版本', since, rev)
+      return { id, version: since }
+    })
+  }
   for (const kind of ['demands', 'volunteers', 'hours'])
     batch[kind] = restoreRows(raw[kind], kind, batch, rev)
   batch.shifts = verifyShifts({ ...batch, shifts: raw.shifts })
   if (raw.order !== null) {
     const n = batch.demands.length
-    const order = list(raw.order, n, '分配顺序').map((v) => integer(v, '需求编号', 1, n))
+    const ids = new Set(batch.demands.map((row) => row.id))
+    const order = list(raw.order, n, '分配顺序').map((v) =>
+      integer(v, '需求编号', 1, n + (batch.cleared?.length || 0)),
+    )
     ensure(
-      batch.plan.strategy !== 'queue' && n > 0 && new Set(order).size === n,
+      batch.plan.strategy !== 'queue' &&
+        n > 0 &&
+        new Set(order).size === n &&
+        order.every((id) => ids.has(id)),
       'ORDER',
       '分配顺序有误',
     )
     batch.order = order
   }
-  protect(batch)
+  if (raw.draws !== undefined) {
+    const sequence = batch.demands.map((r) => r.id)
+    ensure(
+      batch.plan.strategy === 'lottery' &&
+        batch.order &&
+        Array.isArray(raw.draws) &&
+        raw.draws.length === sequence.length - 1,
+      'ORDER',
+      '抽签记录与分配方式不一致',
+    )
+    batch.draws = raw.draws.map((draw, index) => {
+      const i = sequence.length - index - 1
+      const j = integer(draw, '抽签序号', 0, i)
+      ;[sequence[i], sequence[j]] = [sequence[j], sequence[i]]
+      return j
+    })
+    ensure(
+      sequence.every((id, i) => id === batch.order[i]),
+      'ORDER',
+      '抽签记录与分配顺序不一致',
+    )
+  }
+  protect(batch, undefined, false)
   return batch
 }
 

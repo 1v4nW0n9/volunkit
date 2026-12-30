@@ -1,6 +1,6 @@
 const { ensure, keys, object, oneOf } = require('../validate')
 const { inWindow } = require('../service')
-const { defaults, forms, table, timestamp, status, sameArea } = require('./plan')
+const { defaults, forms, table, timestamp, status, sameArea, MAX_AUDIT } = require('./plan')
 const { inspect } = require('./inspect')
 const { change, batchOf } = require('./project')
 const { ledger } = require('./shifts')
@@ -15,7 +15,7 @@ const roles = {
 }
 const permissions = {
   worker: '可认领本组任务，查看并更新本人任务。不能改写已完成的交付。',
-  intake: '仅可在开放时间提交需求，无法读取名单。可向服务对象分发。',
+  intake: '共享入口每分钟最多尝试 60 次。代号由填写人自报，稀缺名额请配合名册和人工核验。',
   desk: '管理本批需求、名册匹配与任务，可查看需求明细。不能更改规则或重置已完成任务。',
   planner: '管理本批志愿者、资质、排班和签到。不能核定工时。',
   reviewer: '仅查看本批已签到的人次并核定工时，无法撤回或自行核定。',
@@ -47,7 +47,9 @@ function projection(p, b, role) {
     name: b.name,
     plan,
     demands: desk ? b.demands : [],
+    ...(desk && b.cleared ? { cleared: b.cleared } : {}),
     order: desk ? b.order : null,
+    ...(desk && b.draws ? { draws: b.draws } : {}),
     volunteers: desk ? [] : b.volunteers,
     shifts: desk
       ? []
@@ -223,8 +225,9 @@ function scopedChange(project, grant, input, ctx) {
     return { project: change(project, input, actor), result: {} }
   }
   if (grant.role === 'intake') {
-    keys(input, ['type', 'values'], '自主登记')
     ensure(input.type === 'submit', 'ACCESS', '仅可自主登记')
+    keys(input, ['type', 'values'], '自主登记')
+    ensure(project.revision < MAX_AUDIT - 200, 'INTAKE_LIMIT', '已预留收尾操作，请联系负责人')
     const fields = Object.keys(table(batch.plan, 'demands').fields).filter((k) => k !== 'code')
     keys(input.values, fields, '登记内容')
     ensure(open(batch, ctx.now), 'WINDOW', '尚未开放或已截止')

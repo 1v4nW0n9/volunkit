@@ -112,13 +112,33 @@ function returnsTo(current, travel, incoming) {
       after &&
         after.plan.form === before.plan.form &&
         after.shifts.length >= before.shifts.length &&
-        (!before.order || same(after.order, before.order)),
+        (!before.order || (same(after.order, before.order) && same(after.draws, before.draws))),
       'BRANCH',
       '缺少原有批次、班次或分配顺序',
     )
+    const cleared = after.cleared || []
+    const earlier = before.cleared || []
+    ensure(same(cleared.slice(0, earlier.length), earlier), 'BRANCH', '已清理行号不连续')
+    const removed = new Set(
+      cleared
+        .slice(earlier.length)
+        .filter((r) => r.version > origin.revision)
+        .map((r) => r.id),
+    )
     for (const kind of ['demands', 'volunteers', 'hours']) {
+      const rows = new Map(after[kind].map((row) => [row.id, row]))
       for (const row of before[kind]) {
-        const updated = after[kind][row.id - 1]
+        const updated = rows.get(row.id)
+        if (
+          kind === 'demands' &&
+          row.source === 'self' &&
+          !before.order &&
+          !updated &&
+          removed.has(row.id) &&
+          !row.task.owner &&
+          row.task.stage === 'pending'
+        )
+          continue
         ensure(
           updated &&
             updated.source === row.source &&

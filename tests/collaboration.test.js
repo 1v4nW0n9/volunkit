@@ -101,7 +101,7 @@ function setup(t, concurrent = false) {
     },
   }
 }
-test('0.4 upgrades an existing SQLite project in place and narrows a legacy desk grant at read and write', (t) => {
+test('0.4 preserves legacy projects and requires personal sign-in before desk access', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'volunkit-upgrade-'))
   const filename = path.join(root, 'project.sqlite')
   const key = random(),
@@ -123,7 +123,13 @@ test('0.4 upgrades an existing SQLite project in place and narrows a legacy desk
     service.close()
     fs.rmSync(root, { recursive: true })
   })
-  const send = (body = { op: 'view' }) => service.operate(key, body)
+  denial(() => service.operate(key, { op: 'view' }), 'AUTH')
+  denial(() => service.operate(key, apply(rev, { type: 'add' })), 'AUTH')
+  service.operate(admin, { op: 'revoke', data: { id: 1 } })
+  const invitation = service.operate(admin, invite('新登记员', 'desk', { member: true, days: 2 })).result
+    .secret
+  const desk = service.operate(invitation, { op: 'activate' }).result.session
+  const send = (body = { op: 'view' }) => service.operate(desk, body)
   const view = send().view
   assert.deepEqual(
     view.project.batches.map((b) => b.id),
@@ -394,7 +400,7 @@ test('two attendance desks and intake operators can progress concurrently withou
   const { send, owner, issue, member } = setup(t, true)
   const a = member('甲排班', 'planner').session,
     b = member('乙排班', 'planner').session
-  const desk = issue('人工岗', 'desk')
+  const desk = member('人工岗', 'desk').session
   const intake = issue('自主入口', 'intake')
   const reviewer = member('核时员', 'reviewer').session
   send(
@@ -455,7 +461,7 @@ test('handover only moves the old worker’s unfinished tasks in one area and re
   const next = member('晚班', 'worker').session
   const west = issue('西线', 'worker', { area: '西队' })
   issue('尚未加入', 'worker', { member: true, days: 2 })
-  const desk = issue('登记', 'desk')
+  const desk = member('登记', 'desk').session
   const act = (key, data) => send(key, apply(owner({ op: 'view' }).view.project.revision, data))
   for (const id of [1, 2]) act(old, { type: 'claim', id })
   act(old, { type: 'progress', id: 1, stage: 'done' })

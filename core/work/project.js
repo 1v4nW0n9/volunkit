@@ -76,7 +76,7 @@ function batchOf(project, id) {
 }
 function entry(plan, kind, id, revision, origin, row) {
   return {
-    id: integer(id, '行号', 1, MAX_ROWS),
+    id: integer(id, '行号', 1, kind === 'demands' ? MAX_ROWS + MAX_AUDIT : MAX_ROWS),
     version: integer(revision, '行版本', 1, MAX_AUDIT),
     source: oneOf(origin, Object.keys(sources), '来源'),
     line: integer(row.line ?? 0, '原表行号', 0, Number.MAX_SAFE_INTEGER),
@@ -98,15 +98,15 @@ function intake(batch, kind, cmd, revision, ctx) {
     rows = [{ values: cmd.values }]
   }
   const b = batch[kind],
-    first = b.length + 1
+    first = b.length + 1 + (kind === 'demands' ? batch.cleared?.length || 0 : 0)
   ensure(
     rows.length && b.length + rows.length <= MAX_ROWS,
     'ROWS',
     '每张表含已排除记录最多 2000 行，请拆分批次',
   )
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     keys(row, ['values', 'line'], '登记行')
-    b.push(entry(batch.plan, kind, b.length + 1, revision, origin, row))
+    b.push(entry(batch.plan, kind, first + index, revision, origin, row))
   }
   if (origin === 'self') {
     ensure(
@@ -118,6 +118,25 @@ function intake(batch, kind, cmd, revision, ctx) {
     ensure(!result.errors.length, 'REVIEW', result.errors.join('、'))
   }
   return `${names[kind]} · ${sources[origin]} ${rows.length} 条，从第 ${first} 条起${origin === 'phone' ? '，已回读确认' : ''}`
+}
+function purge(batch, cmd, revision) {
+  keys(cmd, ['type', 'batchId', 'ids'], '清理自主登记')
+  ensure(!batch.order, 'CLOSED', '分配顺序已固定，请保留记录')
+  const ids = new Set(list(cmd.ids, MAX_ROWS, '清理记录'))
+  const targets = batch.demands.filter((row) => ids.has(row.id))
+  ensure(
+    ids.size > 0 &&
+      targets.length === ids.size &&
+      targets.every((row) => row.source === 'self' && !row.task.owner && row.task.stage === 'pending'),
+    'PURGE',
+    '仅可清理尚未分工、未办理的自主登记',
+  )
+  // Keep the original numbering. No identifiers, addresses or content from
+  // the removed rows are needed to verify continuity on the receiving side.
+  batch.cleared ??= []
+  for (const row of targets) batch.cleared.push({ id: row.id, version: revision })
+  batch.demands = batch.demands.filter((row) => !ids.has(row.id))
+  return '清理未分工的自主登记 ' + targets.length + ' 条，原行号不再使用'
 }
 function edit(batch, kind, cmd, revision) {
   const row = batch[kind].find((r) => r.id === cmd.id)
@@ -171,8 +190,10 @@ function allocate(batch, ctx) {
   if (batch.plan.strategy === 'priority')
     rows.sort((a, b) => Number(!!b.priority) - Number(!!a.priority) || a.id - b.id)
   else {
+    batch.draws = []
     for (let i = rows.length - 1; i > 0; i--) {
       const j = integer(ctx.pick(i + 1), '抽签序号', 0, i)
+      batch.draws.push(j)
       const temp = rows[i]
       rows[i] = rows[j]
       rows[j] = temp
@@ -192,9 +213,10 @@ function work(batch, cmd, revision, ctx) {
       : r.id === cmd.id,
   )
   ensure(targets.length, 'TASK', '请先核对记录并确保有可用任务')
+  const records = new Map(batch.demands.map((row) => [row.id, row]))
   let message
   for (const item of targets) {
-    const row = batch.demands[item.id - 1],
+    const row = records.get(item.id),
       task = row.task
     if (cmd.type === 'progress') {
       row.task = progress(task, cmd, ctx)
@@ -214,9 +236,8 @@ function work(batch, cmd, revision, ctx) {
   }
   return message
 }
-function protect(batch) {
-  verifyShifts(batch)
-  const report = inspect(batch)
+function protect(batch, report = inspect(batch), checkShifts = true) {
+  if (checkShifts) verifyShifts(batch)
   const lost = [...report.issues, ...report.waiting].find(
     (row) => row.task.owner || row.task.stage !== 'pending',
   )
@@ -261,7 +282,8 @@ function change(project, cmd, ctx) {
       ensure(brand.teamKey === project.teamKey, 'TEAM', '项目所属团队不能在此更改')
       Object.assign(next, brand)
       message = '更新团队显示名称、项目名称或主题色'
-    } else if (['import', 'add', 'submit', 'edit', 'exclude', 'restore'].includes(cmd.type)) {
+    } else if (cmd.type === 'purge') message = purge(batch, cmd, revision)
+    else if (['import', 'add', 'submit', 'edit', 'exclude', 'restore'].includes(cmd.type)) {
       const kind = oneOf(cmd.kind, enabled(batch.plan), '数据表')
       message = ['import', 'add', 'submit'].includes(cmd.type)
         ? intake(batch, kind, cmd, revision, ctx)
@@ -274,7 +296,22 @@ function change(project, cmd, ctx) {
       // Reallocation or a change to the terms invalidates all older task views.
       for (const row of batch.demands) row.version = revision
     }
-    protect(batch)
+    const report = inspect(batch)
+    protect(batch, report)
+    if (cmd.kind === 'demands' && ['edit', 'restore'].includes(cmd.type)) {
+      const waiting = new Set(report.waiting.map((r) => r.id))
+      const moved = waiting.size
+        ? inspect(previous).ready.filter((r) => r.source === 'self' && waiting.has(r.id))
+        : []
+      if (moved.length) {
+        ensure(
+          cmd.confirmDisplacement === true,
+          'DISPLACES',
+          `本次修改会使 ${moved.length} 条已登记的自主申请进入候补，请先核对并通知申请人。`,
+        )
+        message += ' · 已确认 ' + moved.length + ' 条自主登记转候补'
+      }
+    }
   }
   next.audit = [...project.audit, note(batch.id, ctx, message)]
   return withinLimit(next)

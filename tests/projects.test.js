@@ -160,6 +160,12 @@ test('scheduled public intake trusts server time, separates roles and supports f
   for (const id of ['A', 'B', 'C']) lottery = add(lottery, household(id))
   lottery = run(lottery, 'allocate', {}, after)
   assert.equal(view(lottery).ready[0].id, 2)
+  assert.deepEqual(batch(lottery).draws, [0, 0])
+  const forged = copy(lottery)
+  batch(forged).draws[0] = 1
+  throws(() => restore(forged), 'ORDER')
+  delete batch(forged).draws
+  assert.deepEqual(batch(restore(forged)).order, batch(lottery).order)
   assert.deepEqual(restore(copy(lottery)), lottery)
   throws(() => run(lottery, 'allocate', {}, after), 'ORDER')
   throws(() => add(lottery, household('D')), 'CLOSED')
@@ -488,4 +494,57 @@ test('area scope and handover follow canonical spelling when the first row is ex
     ['成员2'],
   )
   assert.throws(() => scopedChange(p, east, { type: 'claim', id: 3 }, ctx), { code: 'ACCESS' })
+})
+test('clearing unassigned self submissions releases capacity without recycling identifiers or changing other tasks', () => {
+  let p = project('individual', { limit: 2 })
+  const submit = (code) =>
+    run(p, 'submit', { kind: 'demands', values: { code, area: '一组', reference: code } })
+  p = submit('清除此项')
+  p = submit('保留本人')
+  p = add(p, { code: '人工', reference: '人工', area: '一组' })
+  p = run(p, 'claim', { id: 2 })
+  for (const id of [2, 3]) assert.throws(() => run(p, 'purge', { ids: [id] }), { code: 'PURGE' })
+  const before = copy(p)
+  p = run(p, 'purge', { ids: [1] })
+  assert.doesNotMatch(JSON.stringify(p), /清除此项/)
+  assert.deepEqual(
+    view(p)
+      .ready.map((r) => r.id)
+      .sort(),
+    [2, 3],
+  )
+  p = submit('新登记')
+  assert.equal(view(p).waiting[0].id, 4)
+  assert.deepEqual(restore(copy(p)), p)
+  p = run(p, 'progress', { id: 2, stage: 'done' })
+  assert.equal(batch(p).demands[0].task.stage, 'done')
+  assert.equal(batch(p).demands[1].task.stage, 'pending')
+  assert.throws(() => run(p, 'progress', { id: 1, stage: 'done' }), { code: 'TASK' })
+  const forged = copy(p)
+  delete batch(forged).cleared
+  assert.throws(() => restore(forged), { code: 'FORMAT' })
+  const { checkpoint, receive, outgoing } = require('../core/work/transfer')
+  const start = checkpoint(before, [], { id: 'safe-transfer-0001', at: NOW, from: 'web', to: 'offline' })
+  const back = checkpoint(p, [start], { id: 'safe-transfer-0002', at: NOW, from: 'offline', to: 'web' })
+  assert.deepEqual(
+    receive(outgoing(p, [start], back), 'web', before, { trail: [], pending: start }).project,
+    p,
+  )
+})
+test('restoring an early submission or editing its size requires explicit acknowledgement of a displaced household', () => {
+  let p = project('individual', { limit: 1 })
+  p = add(p, { code: 'first', reference: '早' })
+  p = run(p, 'exclude', { kind: 'demands', id: 1, reason: '暂不参加' })
+  p = run(p, 'submit', { kind: 'demands', values: { code: 'second', reference: '后' } })
+  const action = { kind: 'demands', id: 1 }
+  assert.throws(() => run(p, 'restore', action), { code: 'DISPLACES' })
+  const fixed = run(p, 'restore', { ...action, confirmDisplacement: true })
+  assert.equal(view(fixed).waiting[0].id, 2)
+  assert.match(fixed.audit.at(-1).message, /候补/)
+  let q = project('family', { limit: 5, children: 5 })
+  q = add(q, { ...household('a'), adults: '1', children: '1' })
+  q = run(q, 'submit', { kind: 'demands', values: { ...household('b'), adults: '1', children: '1' } })
+  const edit = { kind: 'demands', id: 1, values: { ...household('a'), adults: '1', children: '3' } }
+  assert.throws(() => run(q, 'edit', edit), { code: 'DISPLACES' })
+  assert.equal(view(run(q, 'edit', { ...edit, confirmDisplacement: true })).waiting[0].id, 2)
 })

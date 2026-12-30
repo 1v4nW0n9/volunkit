@@ -145,12 +145,21 @@ function records(ui, b, kind, r = inspect(b, kind)) {
   const rows = ui.filter === 'all' ? r.lines : r[ui.filter]
   const body = html`<div class="stack">
     ${tabs(filters, ui.filter, 'filter')}
+    ${kind === 'demands' && !frozen && ui.role === 'admin' && r.removed.some((r) => r.source === 'self') && compact('purge', '清理已排除的自主登记', 'excluded')}
     ${
       kind === 'demands' &&
       b.plan.strategy !== 'queue' &&
       html`<div class="note flex between wrap">
       ${b.order ? '本次分配顺序已固定' : strategies[b.plan.strategy] + ' · ' + b.plan.until + ' 截止（北京时间）'}
       ${!b.order && ui.role === 'admin' && compact('allocate', '统一分配', null, 'switch', 'primary')}</div>`
+    }
+    ${
+      kind === 'demands' &&
+      b.order &&
+      b.plan.strategy === 'lottery' &&
+      html`<details><summary>复核抽签顺序</summary>
+      <p>${b.draws ? '按原行号从小到大排列，从末位向前，与序列指向的位置交换（位置从 0 开始）。' : '旧版记录仅保留最终顺序。'}</p>
+      ${b.draws && html`<p>抽取位置 · ${b.draws.join('、') || '仅一条记录'}</p>`}<p>最终行号 · ${b.order.join('、')}</p></details>`
     }
     ${page(rows, ui.num, (slice) =>
       grid(
@@ -170,10 +179,10 @@ function records(ui, b, kind, r = inspect(b, kind)) {
             row.excluded
               ? frozen
                 ? '已固定'
-                : compact('restore', '恢复', row.id)
+                : html`<div class="flex wrap">${compact('restore', '恢复', row.id)}${ui.role === 'admin' && row.source === 'self' && line('purge', '清理', row.id, null)}</div>`
               : ui.role === 'desk' && (row.task.owner || row.task.stage !== 'pending')
                 ? '已分工，请联系管理员更正'
-                : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}</div>`,
+                : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}${!frozen && ui.role === 'admin' && row.source === 'self' && !row.task.owner && row.task.stage === 'pending' && line('purge', '清理', row.id, null)}</div>`,
           ]
         }),
         '当前分类没有记录',

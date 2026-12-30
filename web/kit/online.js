@@ -165,8 +165,11 @@ function watchRole() {
     dialog.querySelector('[name=area]').disabled = role !== 'worker'
     if (!method) return
     if (role === 'intake') method.value = 'link'
-    if (['planner', 'reviewer'].includes(role)) method.value = 'member'
-    method.disabled = ['intake', 'planner', 'reviewer'].includes(role)
+    const cap = dialog.querySelector('[name=intakeLimit]')
+    cap.disabled = role !== 'intake'
+    cap.closest('label').hidden = cap.disabled
+    if (['desk', 'planner', 'reviewer'].includes(role)) method.value = 'member'
+    method.disabled = ['intake', 'desk', 'planner', 'reviewer'].includes(role)
     const member = method.value === 'member'
     const days = dialog.querySelector('[name=days]')
     days.disabled = !member
@@ -183,7 +186,7 @@ function watchRole() {
 function links(ui, b, issue) {
   const rows = ui.links.map((g) => [
     html`<b>${g.actor}</b><small>${g.kind === 'invite' ? '等待领取' : g.kind === 'member' ? '个人成员 · ' + g.devices + ' 个会话' : '临时链接'}</small>`,
-    html`${roles[g.role]}<small>批次 ${g.batchId} ${g.area}</small>`,
+    html`${roles[g.role]}${g.role === 'intake' ? ' · 上限 ' + (g.intakeLimit || 500) + ' 条' : ''}<small>批次 ${g.batchId} ${g.area}</small>`,
     localTime(g.expires),
     html`<div class="flex wrap">
     ${g.kind === 'member' && html`${button('revise', '调整', 'mini light', null, g.id)}${button('resetMember', '重发', 'mini light', null, g.id)}`}
@@ -208,6 +211,7 @@ function links(ui, b, issue) {
       )}
       ${number('hours', '链接有效小时', 24, 1, 168)}
       ${number('days', '领取后有效天数', 30, 1, 365)}
+      ${number('intakeLimit', '入口累计登记上限（最多 500 条）', 500, 1, 500)}
     </div>
     <small data-method></small>
     <details><summary>接续已有代号或任务</summary>
@@ -227,6 +231,7 @@ function links(ui, b, issue) {
         hours: +f.hours,
         member,
         ...(member ? { days: +f.days } : {}),
+        ...(f.role === 'intake' ? { intakeLimit: +f.intakeLimit } : {}),
         bind: !!f.bind,
       })
       showInvitation(result.secret, f, member)

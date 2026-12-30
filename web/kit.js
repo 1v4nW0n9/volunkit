@@ -135,6 +135,23 @@ function preview(cmd) {
 }
 async function mutate(cmd) {
   ensure(!ui.travel?.pending, 'FROZEN', '项目已暂停写入')
+  if (cmd.kind === 'demands' && ['edit', 'restore'].includes(cmd.type) && !cmd.confirmDisplacement) {
+    try {
+      preview(cmd)
+    } catch (error) {
+      if (error.code !== 'DISPLACES') throw error
+      const version = ui.project.revision,
+        batchId = ui.batchId
+      return confirm('确认候补变化', html`<p>${error.message}</p>`, '确认调整', () => {
+        ensure(
+          version === ui.project.revision && batchId === ui.batchId,
+          'STALE',
+          '名单已变化，请重新核对',
+        )
+        return mutate({ ...cmd, confirmDisplacement: true })
+      })
+    }
+  }
   const op = ui.project ? { ...cmd, batchId: ui.batchId } : cmd
   if (ui.exercise) exercise.write(op)
   else if (site.online) {
@@ -456,6 +473,23 @@ const actions = {
       '确认排除',
       (f) => mutate({ type: 'exclude', kind: kind(), id: +key, reason: f.reason }),
     ),
+  purge: (key) => {
+    const ids = current()
+      .demands.filter(
+        (row) =>
+          row.source === 'self' &&
+          !row.task.owner &&
+          row.task.stage === 'pending' &&
+          (key === 'excluded' ? row.excluded : row.id === Number(key)),
+      )
+      .map((row) => row.id)
+    return confirm(
+      '永久清理自主登记',
+      html`<p>将从本批清理 ${ids.length} 条未分工的自主登记，删除内容与原始值，保留行号和清理记录。无法恢复，已分发的文件和备份不会改变。入口总量不会重置。</p>`,
+      '确认清理',
+      () => mutate({ type: 'purge', ids }),
+    )
+  },
   restore: (key) => mutate({ type: 'restore', kind: kind(), id: +key }),
   allocate: () =>
     confirm(

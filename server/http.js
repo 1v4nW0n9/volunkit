@@ -66,7 +66,16 @@ function webServer(store, html, publicOrigin) {
       if (error instanceof RuleError) {
         const code = error.code
         return send(
-          { AUTH: 401, ACCESS: 403, ORIGIN: 403, STALE: 409, FROZEN: 409, SIZE: 413 }[code] || 400,
+          {
+            AUTH: 401,
+            ACCESS: 403,
+            ORIGIN: 403,
+            STALE: 409,
+            FROZEN: 409,
+            SIZE: 413,
+            RATE: 429,
+            INTAKE_LIMIT: 429,
+          }[code] || 400,
           {
             ok: false,
             code,

@@ -567,3 +567,55 @@ test('two invited people on batch 2 can check in and review minutes without the 
     await team.close()
   }
 })
+test('administrator confirms displacement and cleanup and issues desk access only to personal members', async ({
+  page: p,
+}) => {
+  const team = await service()
+  try {
+    await p.setViewportSize({ width: 390, height: 844 })
+    await signIn(p, team)
+    const ctx = { actor: '原项目岗', now: NOW }
+    let project = jointProject()
+    project.batches[0].plan.limit = 3
+    project = change(
+      project,
+      { type: 'exclude', batchId: 1, id: 1, kind: 'demands', reason: '待查' },
+      ctx,
+    )
+    project = change(
+      project,
+      {
+        type: 'submit',
+        batchId: 1,
+        kind: 'demands',
+        values: { reference: '测试补录', code: 'entry-id', area: '东线' },
+      },
+      ctx,
+    )
+    await openFile(p, project)
+    await click(p, 'links')
+    await field(p, 'role').selectOption('intake')
+    await expect(field(p, 'intakeLimit')).toHaveValue('500')
+    await field(p, 'role').selectOption('desk')
+    await expect(field(p, 'method')).toHaveValue('member')
+    await expect(field(p, 'method')).toBeDisabled()
+    await p.keyboard.press('Escape')
+    await p.locator('[data-action="go"][data-value="demands"]:visible').first().click()
+    await click(p, 'restore')
+    await expect(p.locator('dialog')).toContainText('1 条已登记')
+    await submit(p)
+    await expect(p.locator('dialog')).toBeHidden()
+    await click(p, 'purge')
+    await expect(p.locator('dialog')).toContainText('无法恢复')
+    await p.keyboard.press('Escape')
+    await expect(p.locator('main')).toContainText('测试补录')
+    await click(p, 'purge')
+    await submit(p)
+    await expect(p.locator('main')).not.toContainText('测试补录')
+    await click(p, 'save')
+    const after = restore(await takeDownload(p))
+    expect(after.batches[0].cleared).toEqual([{ id: 4, version: after.revision }])
+  } finally {
+    await team.close()
+  }
+})
