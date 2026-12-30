@@ -377,7 +377,9 @@ function history(ui, b) {
       html`<div class="stack"><p>当前项目共 ${ui.project.batches.length} 批。保存项目文件会带走规则、所有批次、明细、排班、核定记录和进度。换端前先停止原端写入。</p>
       <div class="flex wrap">${button('save', '保存项目', 'primary', 'download')}
       ${button('transfer', '迁移项目', 'light', 'switch')}
-      ${!site.online && html`${!ui.project.sample && button('starter', '导出空白工具', 'light', 'download')}${button('mode', '准备在线协作', 'light', 'users', 'web')}${button('mode', '准备独立小程序', 'light', 'code', 'wechat')}`}</div>
+      ${button('method', '给其他团队复制规则', 'light', 'copy')}
+      ${button('useMethod', '从模板增加批次', 'light', 'plus')}
+      ${!site.online && html`${!ui.project.sample && button('starter', '本队复用空白工具', 'light', 'download')}${button('mode', '准备在线协作', 'light', 'users', 'web')}${button('mode', '准备独立小程序', 'light', 'code', 'wechat')}`}</div>
       <small>明文文件只交给受权人。新环境需重新授权成员。离线经手人是手填代号，记录不构成身份认证。</small></div>`,
     )}
     ${block(

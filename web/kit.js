@@ -1,6 +1,8 @@
 const { html, site, app, dialog, toast, download, clipboard } = require('./base')
 const { field, number, date, select, form, grid, failure, check } = require('./kit/parts')
 const { home, help, savePackage, deployForm, starterForm } = require('./kit/home')
+const { shareMethod, complete, bindMethod, importMethod } = require('./kit/template')
+const { FORMAT: METHOD } = require('../core/work/template')
 const { starter } = require('../io/deployment')
 const { board, menu, filtered } = require('./kit/board')
 const { showBrand, createForm, settings, editForm, shiftForm, progressForm } = require('./kit/editor')
@@ -11,7 +13,7 @@ const { ensure, RuleError } = require('../core/validate')
 const { label } = require('../core/service')
 const { LIMIT, MAX_HOPS, FORMAT: TRANSFER } = require('../core/work/transfer')
 const migration = require('./kit/transfer')
-const { create, change, batchOf } = require('../core/work/project')
+const { create, change, batchOf, identity } = require('../core/work/project')
 const { inspect } = require('../core/work/inspect')
 const { restore, migrate, LEGACY } = require('../core/work/portable')
 const { suggest, choices } = require('../core/work/shifts')
@@ -242,10 +244,10 @@ function replace(action) {
 }
 function fileOpen() {
   form(
-    '打开项目交接文件',
+    '打开项目或协作模板',
     html`<div class="stack">
     <label class="field">选择 JSON 文件<input type="file" name="project" accept=".json" required></label>
-    <p class="small">支持带校验的迁移文件、项目备份和旧版试算台交接。请仅打开可信文件，Excel 名单从项目内导入。</p>
+    <p class="small">支持协作模板、带校验的迁移文件、项目备份和旧版试算台交接。请仅打开可信文件，Excel 名单从项目内导入。</p>
   </div>`,
     '检查文件',
     async (data, target) => {
@@ -260,6 +262,12 @@ function fileOpen() {
       const moving = raw?.format === TRANSFER
       const returning = !!ui.travel?.pending
       ensure(!returning || moving, 'BRANCH', '请使用由接收端迁回的文件，普通备份无法接回')
+      if (raw?.format === METHOD) {
+        if (!dialog.open || !target.isConnected) return
+        return bindMethod(raw, (input) =>
+          install(create({ ...input, id: id() }, ctx()), 'overview', true),
+        )
+      }
       const next = moving ? await migration.examine(raw, ui, request) : null
       const p = next
         ? next.project
@@ -413,6 +421,8 @@ const actions = {
   wechat: () => deployForm(ui.project && !ui.project.sample ? ui.project : null),
   open: () => replace(fileOpen),
   save,
+  method: () => shareMethod(current()),
+  useMethod: () => importMethod(ui.project, (data) => mutate({ type: 'batch', ...data })),
   starter: () => starterForm(ui.project, current()),
   try: (key) =>
     replace(() =>
@@ -701,6 +711,13 @@ window.addEventListener('afterprint', () => printing.replaceChildren())
 dialog.addEventListener('close', () => {
   if (!dialog.open) dialog.innerHTML = ''
 })
-if (!site.online && site.starter) openProject(create({ ...site.starter, id: id() }, ctx()))
-else render()
+if (!site.online && site.starter) {
+  const seed = site.starter
+  if (seed.restricted || (seed.strategy && seed.strategy !== 'queue')) {
+    render()
+    complete(seed, identity(seed), (input) =>
+      openProject(create({ ...input, id: id() }, ctx()), 'overview', 1, true),
+    )
+  } else openProject(create({ ...seed, id: id() }, ctx()))
+} else render()
 if (site.online) start().catch(failure)

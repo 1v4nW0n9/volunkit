@@ -752,3 +752,47 @@ test('WeChat confirmation cannot reuse the same account after a rename and carri
   assert.equal(portable.batches[0].approvals.length, 2)
   assert.doesNotMatch(JSON.stringify(portable), /userId|openingLeads/)
 })
+test('a transferable method contains no labels, packet, credentials, or roster and binds a fresh cutoff to the receiving team', () => {
+  const { method, readMethod, freshPlan } = require('../core/work/template')
+  const { starter } = require('../io/deployment')
+  const source = project('family', {
+    strategy: 'lottery',
+    opening: 'dual',
+    role: '私有岗位',
+    roster: ['私有家庭'],
+    areas: [{ name: '私有组', limit: 9 }],
+    limit: 21,
+    children: 9,
+    notice: '私有通知',
+    until: '2027-04-15 17:00',
+  })
+  const file = method(batch(source).plan)
+  assert.doesNotMatch(JSON.stringify(file), /私有|2027|team|title|name|project|roster/)
+  const seed = readMethod(file)
+  throws(() => readMethod({ ...file, settings: { ...file.settings, roster: ['a'] } }), 'INVALID')
+  throws(() => readMethod({ ...file, settings: { form: 'family' } }), 'FORMAT')
+  throws(() => freshPlan(seed, {}, NOW), 'WINDOW')
+  throws(() => freshPlan(seed, { until: '2027-01-01 09:00' }, NOW), 'WINDOW')
+  throws(() => freshPlan(seed, { until: '2027-04-21 09:00' }, NOW), 'LIST')
+  const plan = freshPlan(seed, { until: '2027-04-21 09:00', roster: ['新队甲'] }, NOW)
+  assert.deepEqual(
+    [plan.limit, plan.children, plan.opening, plan.strategy, plan.until],
+    [21, 9, 'dual', 'lottery', '2027-04-21 09:00'],
+  )
+  const f = fixture()
+  const active = create({ ...identity, name: '新批次', plan, id: 'bound_new_project' }, ctx)
+  assert.deepEqual(restore(active), active)
+  f.throws(
+    () => f.send('admin', 'workspaceInstall', { project: { ...active, teamKey: 'foreign-team' } }),
+    'DEPLOYMENT',
+  )
+  f.send('admin', 'workspaceInstall', { project: active })
+  assert.equal(f.state().workspace.project.teamKey, f.config.team.key)
+  const same = starter(source, batch(source))
+  assert.equal(same.teamKey, identity.teamKey)
+  assert.equal(same.strategy, 'lottery')
+  assert.deepEqual(same.plan.roster, [])
+  assert.equal(same.plan.role, '私有岗位')
+  const priority = readMethod(method({ ...plan, strategy: 'priority' }))
+  throws(() => freshPlan(priority, { until: plan.until }, NOW), 'LIST')
+})

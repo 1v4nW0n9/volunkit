@@ -28,7 +28,17 @@ function starter({ teamKey, team, title, color }, { name, plan }) {
     'resources',
   ])
     settings[key] = plan[key]
-  return { teamKey, team, title, color, name, plan: policy(settings) }
+  if (plan.opening) settings.opening = plan.opening
+  return {
+    teamKey,
+    team,
+    title,
+    color,
+    name,
+    plan: policy(settings),
+    strategy: plan.strategy,
+    restricted: !!plan.roster.length,
+  }
 }
 function decode(text) {
   return Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
