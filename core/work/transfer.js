@@ -8,6 +8,7 @@ const { MAX_BYTES, list } = require('./plan')
 const { restore } = require('./portable')
 const { inspect } = require('./inspect')
 const { ledger } = require('./shifts')
+const { splitTotals } = require('./fulfillment')
 
 const { canonical } = require('../history')
 const ENCODING = 'sorted-json-1'
@@ -17,7 +18,7 @@ const WECHAT_LIMIT = 2 * 1024 * 1024
 const modes = { offline: '离线工作台', web: '在线协作', wechat: '微信小程序' }
 const destinations = Object.keys(modes)
 const MAX_HOPS = 200
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b) || canonical(a) === canonical(b)
 function path(entries, ceiling) {
   const ids = new Set()
   let prev
@@ -196,6 +197,7 @@ function figures(project) {
       total: r.lines.length,
       ready: r.ready.length,
       units: r.units,
+      ...(r.split ? { split: r.split } : {}),
       issues: r.issues.length,
       waiting: r.waiting.length,
       excluded: r.removed.length,
@@ -214,7 +216,10 @@ function manifest(project) {
   const { id, teamKey, team, title, revision } = project
   const totals = {}
   for (const b of batches)
-    for (const k of Object.keys(b)) if (k !== 'name' && k !== 'id') totals[k] = (totals[k] || 0) + b[k]
+    for (const k of Object.keys(b))
+      if (k !== 'name' && k !== 'id' && k !== 'split') totals[k] = (totals[k] || 0) + b[k]
+  const split = splitTotals(batches)
+  if (split) totals.split = split
   return { id, teamKey, team, title, revision, batches, totals }
 }
 module.exports = {

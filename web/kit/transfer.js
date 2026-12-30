@@ -68,6 +68,22 @@ function report(p, before) {
         ]
       }),
     )}
+    ${
+      totals.split &&
+      html`<h3>分批交付核对</h3>
+    ${grid(
+      ['批次', '需求', '承诺', '待认领', '待发', '在途', '实收', '尚未实收'],
+      batches
+        .filter((b) => b.split)
+        .map((b) => [
+          b.name,
+          ...['target', 'pledged', 'unclaimed', 'unshipped', 'inTransit', 'received', 'unreceived'].map(
+            (k) => value(b.split[k], prior?.batches[b.id - 1]?.split?.[k]),
+          ),
+        ]),
+    )}
+    <small>仅统计有分批记录的需求，整单另计。</small>`
+    }
     <small>原始需求 ${totals.total} 条 · 已排除 ${totals.excluded} 条 · 已分工 ${totals.assigned} 条 · 志愿者记录 ${totals.volunteers} 条 · ${totals.shifts} 个班次 · 已签到 ${totals.checkins} 人次 · 已核定 ${totals.minutes} 分钟</small>
   </div>`
 }

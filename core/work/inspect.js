@@ -1,5 +1,5 @@
 const { ensure, keys, parseTime, localTime, RuleError, singleLine } = require('../validate')
-const { ledger } = require('./fulfillment')
+const { ledger, splitTotals } = require('./fulfillment')
 const { parties, capacity, approvedMinutes } = require('../service')
 const { forms, normalize, table, interval, formulaMark } = require('./plan')
 
@@ -222,6 +222,7 @@ function inspect(batch, kind = 'demands') {
   return {
     ...report,
     areas,
+    split: splitTotals(ready),
     resources: resources(ready),
     units: sum(ready, 'units'),
     children: sum(ready, 'children'),

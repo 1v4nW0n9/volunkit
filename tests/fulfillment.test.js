@@ -142,6 +142,12 @@ test('whole quantities require an explicit count, with legacy records readable a
     deny(() => act(p, 'progress', { stage: 'done', received: 100 }), 'HANDOVER')
     const done = act(p, 'progress', { stage: 'done', received: 100, confirmedBy: '家属' })
     assert.equal(raw(restore(copy(done))).task.delivery.received, 100)
+    const invalid = copy(done)
+    raw(invalid).task.delivery.confirmedBy = ''
+    deny(() => restore(invalid), 'HANDOVER')
+    raw(invalid).task.delivery.confirmedBy = '家属'
+    raw(invalid).task.delivery.note = '仅收35箱'
+    deny(() => restore(invalid), 'HANDOVER')
     const old = copy(done)
     delete raw(old).task.delivery.received
     assert.equal(raw(restore(old)).task.delivery.received, undefined)
@@ -235,6 +241,22 @@ test('a later migration cannot erase an outstanding shipment and state a new bal
   const file = outgoing(updated, moved.travel.trail, back)
   const returned = receive(file, 'offline', p, { pending, trail: [] })
   assert.equal(row(returned.project).split.inTransit, 5)
+  const { manifest } = require('../core/work/transfer')
+  const observer = scopedView(p, { role: 'observer', actor: '观察', batchId: 1, projectId: p.id }, NOW)
+  assert.deepEqual(observer.totals.split, report(p).split)
+  assert.equal(observer.totals.split.received, 35)
+  assert.doesNotMatch(JSON.stringify(observer), /9-701|R01|接收人|甲|乙/)
+  const figures = manifest(returned.project)
+  assert.equal(figures.batches[0].split.unclaimed, 20)
+  assert.equal(figures.totals.split.inTransit, 5)
+  assert.equal(figures.totals.split.unreceived, 65)
+  const reordered = copy(file)
+  const entries = raw(reordered.project).movements
+  entries[0] = Object.fromEntries(Object.entries(entries[0]).reverse())
+  assert.equal(
+    receive(reordered, 'offline', p, { pending, trail: [] }).project.revision,
+    updated.revision,
+  )
   const forged = copy(file)
   delete raw(forged.project).movements
   deny(() => receive(forged, 'offline', p, { pending, trail: [] }), 'BRANCH')

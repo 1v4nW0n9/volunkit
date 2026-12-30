@@ -71,6 +71,17 @@ function ledger(units, entries = []) {
 function describeMovement(id, item) {
   return `需求 ${id} · ${item.from}${item.to ? ' → ' + item.to : ''} · ${actions[item.type]} ${item.quantity}${item.shipment ? ' · 发出 #' + item.shipment : ''}`
 }
+// Include only lines with a recorded pledge history. Old whole-order
+// receipts do not tell us how much was shipped or how much is outstanding.
+function splitTotals(rows) {
+  let total
+  for (const row of rows)
+    if (row.split) {
+      if (!total) total = { ...row.split }
+      else for (const key of Object.keys(total)) total[key] += row.split[key]
+    }
+  return total
+}
 function deliveryFor(totals, entry) {
   if (totals.unreceived) return { owner: '', stage: 'active', delivery: null }
   return {
@@ -157,7 +168,12 @@ function restoreMovements(row, plan, entries) {
       'QUANTITY',
       '交付数量与需求不一致',
     )
-  if (entries === undefined) return
+  if (entries === undefined) {
+    const delivery = row.task.delivery
+    if (delivery?.received !== undefined)
+      ensure(delivery.confirmedBy && !delivery.note, 'HANDOVER', '整单实收缺少确认人或含未核实的说明')
+    return
+  }
   ensure(
     quantified(plan) && !row.excluded && Array.isArray(entries) && entries.length,
     'HANDOVER',
@@ -213,4 +229,5 @@ module.exports = {
   verifyMovements,
   involved,
   summaryFor,
+  splitTotals,
 }

@@ -123,6 +123,7 @@ function summary(ui, b, r) {
   ].filter(([n]) => n)
   return html`<div class="stack">
     ${metrics(b, r)}
+    ${r.split && block('分批交付 · 需求 ' + r.split.target + ' ' + form.unit, balance(r.split), line('go', '核对交接', 'tasks'))}
     ${openingPanel(ui, b)}
     ${
       !r.lines.length &&

@@ -114,6 +114,7 @@ function summary(project, batch, reportFor = inspect) {
     areaLabel: batch.plan.areaLabel,
     ready: report.ready.length,
     units: report.units,
+    ...(report.split ? { split: report.split } : {}),
     issues: report.issues.length,
     waiting: report.waiting.length,
     done: report.done,
@@ -158,11 +159,19 @@ function scopedView(project, grant, now, reportFor = inspect) {
       until: plan.until,
     }
   if (grant.role === 'observer') {
-    const { ready, units, issues, waiting, done } = summary(project, batch, reportFor)
+    const { ready, units, issues, waiting, done, split } = summary(project, batch, reportFor)
     return {
       ...head,
       actor: grant.actor,
-      totals: { ready, units, issues, waiting, done, minutes: ledger(batch).minutes },
+      totals: {
+        ready,
+        units,
+        issues,
+        waiting,
+        done,
+        minutes: ledger(batch).minutes,
+        ...(split ? { split } : {}),
+      },
     }
   }
   if (grant.role === 'reviewer') return { ...head, actor: grant.actor, rows: reviewRows(batch) }

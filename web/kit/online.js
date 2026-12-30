@@ -53,6 +53,7 @@ function gate(ui) {
       <div class="flex between wrap"><strong>完成 ${r.done} / ${r.ready}</strong><span>有效用量 ${r.units} ${v.unit}</span></div>
       <progress aria-label="完成进度" value="${r.done}" max="${r.ready || 1}"></progress>
       ${grid(['待核对', '候补或待分配', '已核定工时'], [[r.issues, r.waiting, r.minutes + ' 分钟']])}
+      ${r.split && html`<div><b>分批交付 · 需求 ${r.split.target} ${v.unit}</b>${balance(r.split)}</div>`}
       <small>${permissions.observer}</small></div>`,
     )}
     </main>`
