@@ -81,6 +81,12 @@ function cloud() {
     collection(name) {
       assert.equal(name, 'volunkit')
       return {
+        where: (match) => ({
+          remove: async () => {
+            for (const [id, d] of map)
+              if (Object.entries(match).every(([k, v]) => d[k] === v)) map.delete(id)
+          },
+        }),
         doc(id) {
           return {
             get: async () => {
@@ -129,10 +135,14 @@ function cloud() {
       appId,
       config,
       getContext: () => ({ APPID: appId, OPENID: id }),
-      adminIds: [who('admin')],
+      adminIds: [who('admin'), who('secondAdmin')],
       clock: () => now,
     })
-    return call({ type, ...(!readOnly(type) ? { requestId: 'operation_' + ++seq } : {}), ...fields })
+    return call({
+      type,
+      ...(!readOnly(type) && !type.startsWith('file') ? { requestId: 'operation_' + ++seq } : {}),
+      ...fields,
+    })
   }
   async function ok(id, type, fields = {}) {
     const r = await send(id, type, fields)
@@ -584,4 +594,107 @@ test('activity ledgers spill, preserve audit replays, fail closed, and compact w
   assert.equal(read.view.unread, 0)
   assert.ok(!c.docs().has('project_messages_0'))
   assert.equal((await c.ok('one', 'view')).view.totalMinutes, 800)
+})
+test('native transfer keeps individual calls bounded near 2 MiB and retries only a missing part or receipt', async () => {
+  const { connect } = require('../client/remote')
+  const { split, PART_BYTES } = require('../core/file-parts')
+  const multibyte = '甲\\"🚚'.repeat(36000)
+  const parts = split(multibyte)
+  assert.equal(parts.join(''), multibyte)
+  for (const s of parts) {
+    assert.ok(sizeOf(s) <= PART_BYTES + 2)
+    assert.ok(s.isWellFormed())
+  }
+  const c = cloud()
+  const p = sample(2000)
+  p.batches[0].demands[0].values.reference = '甲\\"🚚'
+  // Padding represents historic handoff notes, within the project format.
+  while (sizeOf(p) < PROJECT_LIMIT - 1200) {
+    const n = Math.min(100, Math.floor((PROJECT_LIMIT - sizeOf(p) - 300) / 903))
+    if (n === 0) break
+    p.legacyEvents.push(...Array(n).fill('演'.repeat(300)))
+  }
+  assert.ok(sizeOf(p) <= PROJECT_LIMIT && sizeOf(p) > PROJECT_LIMIT * 0.94)
+  const requests = []
+  let lostPart = false,
+    lostReceipt = false,
+    largest = 0
+  const client = connect(
+    { envId: 'local' },
+    {
+      init() {},
+      async callFunction({ data }) {
+        const { type, ...fields } = data
+        const response = await c.send('admin', type, fields)
+        largest = Math.max(largest, sizeOf(data), sizeOf(response))
+        assert.ok(largest < 80 * 1024)
+        requests.push({ type, index: data.index, id: data.requestId, bytes: sizeOf(data) })
+        if (
+          (!lostPart && type === 'fileUpload' && data.index === 2) ||
+          (!lostReceipt && type === 'workspaceInstall')
+        ) {
+          if (type === 'fileUpload') lostPart = true
+          else lostReceipt = true
+          throw new Error('dropped response')
+        }
+        return { result: response }
+      },
+    },
+  )
+  const preview = await client.call({ type: 'workspacePreview', project: p })
+  assert.ok(preview.ticket, preview.message)
+  assert.equal(preview.ticket.digest, sha256(JSON.stringify(p)))
+  const files = (channel) => [...c.docs().values()].filter((v) => v.channel === channel)
+  assert.equal(files('upload').length, 0)
+  assert.ok(files('preview').length > 0)
+  const install = await client.call({ type: 'workspaceInstall', ticket: preview.ticket })
+  assert.ok(install.ok, install.message)
+  assert.equal(install.replayed, true)
+  const attempts = requests.filter((r) => r.type === 'workspaceInstall')
+  assert.equal(attempts.length, 2)
+  assert.equal(attempts[0].id, attempts[1].id)
+  assert.ok(attempts.every((r) => r.bytes < 512))
+  assert.equal(files('preview').length, 0)
+  assert.equal(requests.filter((r) => r.type === 'fileUpload').length, preview.ticket.count + 1)
+  assert.equal(c.docs().get('deployment').state.revision, 1)
+  const saved = await client.call({ type: 'workspaceExport' })
+  assert.deepEqual(saved.project, p)
+  assert.equal(files('export').length, 0)
+  assert.ok(requests.some((r) => r.type === 'fileDownload'))
+  assert.ok(largest > 70000)
+  assert.equal(install.workspace.accessVersion, 1)
+})
+test('untrusted, missing, expired, corrupt and stale file parts fail closed and old cleanup respects a new session', async () => {
+  const c = cloud(),
+    id = 'upload_session_01',
+    upload = { id, count: 2 }
+  const partial = { upload, index: 0, content: '{}' }
+  const preview = (actor = 'admin') =>
+    c.send(actor, 'workspacePreview', { stage: true, project: sample() })
+  assert.equal((await c.send('guest', 'fileUpload', partial)).code, 'FORBIDDEN')
+  assert.equal(
+    (await c.send('admin', 'fileUpload', { ...partial, content: '字'.repeat(26000) })).code,
+    'SIZE',
+  )
+  await c.admin('fileUpload', partial)
+  assert.equal((await c.send('admin', 'workspacePreview', { stage: true, upload })).code, 'FILE')
+  const old = await preview()
+  assert.equal((await c.send('secondAdmin', 'workspaceInstall', { ticket: old.ticket })).code, 'FILE')
+  assert.equal((await c.send('guest', 'workspaceInstall', { ticket: old.ticket })).code, 'FORBIDDEN')
+  c.tick(1)
+  assert.equal((await c.send('admin', 'workspaceInstall', { ticket: old.ticket })).code, 'FILE')
+  const { ticket } = await preview()
+  await c.admin('fileDiscard', { id: old.ticket.id, channel: 'preview' })
+  const doc = [...c.docs().values()].find((v) => v.session === ticket.id)
+  assert.ok(doc)
+  doc.parts[0] += ' '
+  assert.equal((await c.send('admin', 'workspaceInstall', { ticket })).code, 'FILE')
+  assert.equal(c.docs().has('deployment'), false)
+  await c.admin('workspaceInstall', { project: sample(180) })
+  const { download } = await c.admin('workspaceExport', { parts: true })
+  const next = { ticket: download, index: 1 }
+  assert.equal((await c.send('secondAdmin', 'fileDownload', next)).code, 'FILE')
+  assert.equal((await c.send('guest', 'fileDownload', next)).code, 'FILE')
+  await c.enroll('new', '新成员')
+  assert.equal((await c.send('admin', 'fileDownload', next)).code, 'STALE')
 })

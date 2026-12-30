@@ -103,7 +103,7 @@ const actions = {
   workspaceHandover: ['batchId', 'area', 'from', 'owner', 'revision', 'accessVersion'],
   workspaceExport: [],
   workspacePreview: ['project'],
-  workspaceInstall: ['project'],
+  workspaceInstall: ['project', 'ticket'],
   workspacePause: ['revision', 'to', 'accessVersion'],
   workspaceTransfer: [],
   workspaceResume: ['id'],
@@ -287,7 +287,13 @@ function requestWork(state, ctx, input) {
   let workspaceEvent
   const w = next.workspace
   if (type === 'workspaceInstall') {
-    const received = incoming(state, ctx, input.project)
+    ensure(
+      input.ticket === undefined ||
+        (ctx.staged && ctx.staged.expires > ctx.now && input.project === undefined),
+      'FILE',
+      '预览已过期或已更换，请重新选择原文件',
+    )
+    const received = incoming(state, ctx, input.ticket === undefined ? input.project : ctx.staged.file)
     const previous = w ? { project: w.project, travel: w.travel } : null
     next.workspace = { ...received, grants: [], undo: { key: ctx.token(), previous } }
     workspaceEvent = w ? '接回项目' : '启用项目'

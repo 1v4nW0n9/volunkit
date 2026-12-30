@@ -5,6 +5,7 @@
       <view class="title">核对迁入 · 来自{{preview.from}}</view>
       <view class="copy space">{{preview.team}} · {{preview.title}} · 第 {{preview.revision}} 版</view>
       <view class="tiny">项目编号 {{preview.id}}</view>
+      <view wx:if="{{preview.temporary}}" class="tiny">预览文件仅供当前管理员接收，10 分钟内有效。超时请重新选择。</view>
       <block wx:if="{{preview.idCode}}">
         <view class="tiny">交接编号 {{preview.idCode}}</view>
         <view class="tiny">文件校验通过 · SHA-256 {{preview.hash}}</view>

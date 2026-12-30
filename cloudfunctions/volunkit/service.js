@@ -5,6 +5,7 @@ const { emptyState } = require('../../core/engine')
 const { request, operations } = require('../../core/request')
 const { diagnostic } = require('../../core/diagnostics')
 
+const { files } = require('./transport')
 const { readOnly } = require('../../core/operations')
 const {
   sha256,
@@ -74,6 +75,24 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
       )
       const actorId = accountId(APPID, OPENID)
       const admin = adminIds.includes(actorId)
+      const load = async (source) => {
+        const { data } = await ref(source).get()
+        if (data === null) return emptyState(config.team.key)
+        ensure(data && data.appId === appId && data.state, 'DEPLOYMENT', '请检查云环境及应用绑定')
+        return data.state
+      }
+      const prepare = files({
+        db,
+        appId,
+        actorId,
+        admin,
+        clock,
+        load,
+        diagnose: (error) => diagnostic(log, error, 'fileDiscard', ['fileDiscard'], 'STORAGE'),
+      })
+      const { command, staged, reply, finish } = await prepare(input)
+      if (reply) return reply
+      input = command
       const withUsage = (state, reply) => {
         if (admin && reply.view) reply.view.storage = usage(appId, state)
         if (admin && reply.workspace) reply.workspace.storage = usage(appId, state)
@@ -84,6 +103,7 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
         admin,
         config,
         now: clock(),
+        staged,
         sha256,
         token: () => randomBytes(24).toString('hex'),
         code: () => String(randomInt(100000, 1000000)),
@@ -96,12 +116,6 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
           'LIMIT',
           '协作项目超过 2 MiB，请继续使用独立网页或离线工具',
         )
-      const load = async (source) => {
-        const { data } = await ref(source).get()
-        if (data === null) return emptyState(config.team.key)
-        ensure(data && data.appId === appId && data.state, 'DEPLOYMENT', '请检查云环境及应用绑定')
-        return data.state
-      }
       const hydrate = async (source, stored) => {
         const slots = []
         if (!readOnly(input?.type) || (input.type === 'workspaceView' && admin)) slots.push('audit')
@@ -130,20 +144,28 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now, lo
       }
       if (readOnly(input?.type)) {
         const { stored, state } = await consistentRead(db, load, hydrate)
-        return withUsage(stored, request(state, context(), input).reply)
+        const result = withUsage(stored, request(state, context(), input).reply)
+        return finish ? await finish(result, stored.revision) : result
       }
       // Capacity, qualification changes, check-in attempts and the ledger share one
       // transaction boundary. The callback can be retried, so it has no external effects.
-      return await writeTransaction(db, async (tx) => {
+      const result = await writeTransaction(db, async (tx) => {
         const stored = await load(tx)
         const current = await hydrate(tx, stored)
         const { state, reply } = request(current, context(), input)
         const latest = state !== current ? await save(tx, appId, stored, state, input.type) : stored
         return withUsage(latest, reply)
       })
+      return finish ? await finish(result) : result
     } catch (error) {
       if (!(error instanceof RuleError) || ['BUSY', 'STORAGE'].includes(error.code))
-        diagnostic(log, error, input?.type, operations, 'STORAGE')
+        diagnostic(
+          log,
+          error,
+          input?.type,
+          [...operations, 'fileUpload', 'fileDownload', 'fileDiscard'],
+          'STORAGE',
+        )
       if (error instanceof RuleError) return { ok: false, code: error.code, message: error.message }
       // SDK errors can include credentials, OpenIDs or document contents.
       return { ok: false, code: 'STORAGE', message: '云端暂不可用，请核对云环境或稍后刷新重试' }

@@ -338,11 +338,23 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   let actor = 'visitor',
     data = null,
     now = Date.parse('2027-04-04T06:00:00+08:00')
+  const temporary = new Map()
   const db = {
     collection(name) {
       assert.equal(name, 'volunkit')
       return {
+        where: (match) => ({
+          remove: async () => {
+            for (const [id, d] of temporary)
+              if (Object.entries(match).every(([k, v]) => d[k] === v)) temporary.delete(id)
+          },
+        }),
         doc(id) {
+          if (id.startsWith('temp_'))
+            return {
+              get: async () => ({ data: copy(temporary.get(id) || null) }),
+              set: async (input) => temporary.set(id, copy(input.data)),
+            }
           assert.equal(id, 'deployment')
           return {
             get: async () => ({ data: copy(data) }),
@@ -542,10 +554,14 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   })
   const file = travel.seal(travel.outgoing(payload.project, payload.history, back), sha256)
   await adminPage.page.install(file)
+  assert.ok(adminPage.page.pendingFile.ticket.digest)
+  assert.equal(adminPage.page.pendingFile.project, undefined)
+  assert.equal(temporary.size, 1)
   assert.match(adminPage.render().text, /原项目第/)
   assert.match(adminPage.render().text, /文件校验通过/)
   assert.match(adminPage.render().text, /offline-boundary-0001/)
   await adminPage.tap('receive')
+  assert.equal(temporary.size, 0)
   assert.match(adminPage.render().text, /撤回迁入/)
   assert.deepEqual(copy(adminPage.page.data.workspace.grants), [])
   await adminPage.tap('undo')

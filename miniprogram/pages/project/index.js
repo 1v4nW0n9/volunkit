@@ -9,7 +9,7 @@ Page({
   },
   onUnload() {
     this.stopSync()
-    this.pendingFile = null
+    this.discardPreview()
   },
   stopSync() {
     if (this.timer) clearInterval(this.timer)
@@ -20,7 +20,7 @@ Page({
     if (this.timer) return this.stopSync()
     this.setData({ sync: true })
     this.timer = setInterval(() => {
-      if (!this.sending) this.refresh()
+      if (!this.sending && !this.pendingFile) this.refresh()
     }, 15000)
   },
   async send(cmd) {
@@ -46,7 +46,7 @@ Page({
           dispatch: null,
           error: '请下拉刷新核对当前权限与任务进度',
         })
-        this.pendingFile = null
+        this.discardPreview()
       }
       return
     }
@@ -56,7 +56,8 @@ Page({
     if (workspace.events) for (const e of workspace.events) e.time = local(e.at)
     if (workspace.rows) for (const r of workspace.rows) if (r.checkedAt) r.time = local(r.checkedAt)
     if (workspace.pending) workspace.pending.label = modes[workspace.pending.to]
-    this.pendingFile = null
+    if (cmd.type === 'workspaceInstall') this.pendingFile = null
+    else this.discardPreview()
     const index = Math.max(0, workspace.batches?.findIndex((b) => b.id === this.data.batch?.id) || 0)
     this.setData({
       workspace,
@@ -190,11 +191,12 @@ Page({
     this.cancelPreview()
     const result = await app.run(this, { type: 'workspacePreview', project })
     if (!result?.manifest) return
-    this.pendingFile = project
+    this.pendingFile = result.ticket ? { ticket: result.ticket } : { project }
     const { manifest, last, previous } = result
     this.setData({
       preview: {
         ...manifest,
+        temporary: !!result.ticket,
         previous: previous ? { revision: previous.revision, ...previous.totals } : null,
         from: last ? modes[last.from] : '项目备份',
         idCode: last?.id || '',
@@ -202,20 +204,25 @@ Page({
       },
     })
   },
-  cancelPreview() {
+  discardPreview() {
+    const ticket = this.pendingFile?.ticket
+    if (ticket) app.api.discardPreview(ticket)
     this.pendingFile = null
+  },
+  cancelPreview() {
+    this.discardPreview()
     this.setData({ preview: null })
   },
   async receive() {
-    const project = this.pendingFile
+    const pending = this.pendingFile
     if (
-      project &&
+      pending &&
       (await ask(
         '确认接收',
         '已核对交接人、项目编号和各批次总数，原端已停写并留有备份。迁入后需重新授权。',
       ))
     )
-      return this.send({ type: 'workspaceInstall', project })
+      return this.send({ type: 'workspaceInstall', ...pending })
   },
   async undo() {
     const key = this.data.workspace.undo
