@@ -7,7 +7,7 @@ const WINDOW = 128
 function effect(grant, cmd, revision) {
   const batchId = grant.role === 'admin' ? cmd.batchId : grant.batchId
   const head = { revision, batchId }
-  if (['checkin', 'approve', 'correctAttendance'].includes(cmd.type))
+  if (['checkin', 'backfill', 'approve', 'correctAttendance'].includes(cmd.type))
     return { ...head, kind: 'attendance', person: cmd.person, shiftId: cmd.shiftId }
   if (cmd.type === 'submit' || (cmd.type === 'add' && cmd.kind === 'demands'))
     return { ...head, kind: 'register' }

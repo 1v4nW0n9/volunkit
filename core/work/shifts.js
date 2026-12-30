@@ -1,4 +1,4 @@
-const { ensure, keys, integer, parseTime, oneOf } = require('../validate')
+const { ensure, keys, integer, parseTime, oneOf, localTime } = require('../validate')
 const { label, approvedMinutes } = require('../service')
 const { inspect, groups, sum } = require('./inspect')
 const { list, normalize } = require('./plan')
@@ -59,6 +59,28 @@ function available(interval, person, index) {
   const i = position(times, start)
   return (i === 0 || times[i - 1].end <= start) && (i === times.length || times[i].start >= end)
 }
+function attendanceWindow(shift, at) {
+  const starts = parseTime(shift.start)
+  return at >= starts - 30 * 60000 && at < starts + shift.minutes * 60000
+}
+function attendanceDetails(shift, checkedAt, details) {
+  keys(details, ['method', 'by', 'recordedAt', 'reason'], '签到依据')
+  const method = oneOf(details.method, ['live', 'paper'], '签到方式')
+  ensure(checkedAt && attendanceWindow(shift, checkedAt), 'WINDOW', '签到时间超出班次时段')
+  const recordedAt = integer(details.recordedAt, '签到录入时间', checkedAt, 8640000000000000)
+  if (method === 'live')
+    ensure(
+      recordedAt === checkedAt && details.reason === '',
+      'ATTENDANCE',
+      '现场签到不得回填时间或补录原因',
+    )
+  return {
+    method,
+    by: label(details.by, '签到登记人', 64),
+    recordedAt,
+    reason: method === 'paper' ? label(details.reason, '补录原因', 80) : '',
+  }
+}
 function verifyShifts(batch) {
   list(batch.shifts, 100, '班次')
   ensure(batch.plan.shifts || !batch.shifts.length, 'MODULE', '未启用班次')
@@ -77,7 +99,7 @@ function verifyShifts(batch) {
     shifts.push(shift)
     const interval = prepare(shift)
     for (const slot of list(slots, shift.maximum, '排班人员')) {
-      keys(slot, ['person', 'checkedAt', 'minutes', 'by', 'at'], '出勤')
+      keys(slot, ['person', 'checkedAt', 'minutes', 'by', 'at', 'attendance'], '出勤')
       const person = people.get(slot.person)
       ensure(
         person && available(interval, person, index),
@@ -85,9 +107,17 @@ function verifyShifts(batch) {
         '现有排班与人员、资质或可用时间不符，请先调整班次',
       )
       if (slot.checkedAt !== null) integer(slot.checkedAt, '签到时间', 1, 8640000000000000)
+      // Pre-0.4 files have no recording metadata. Do not invent a paper trail.
+      const attendance =
+        slot.attendance === undefined ? null : attendanceDetails(shift, slot.checkedAt, slot.attendance)
       if (slot.minutes !== null) {
         ensure(batch.plan.hours, 'MODULE', '本批不核定工时')
-        integer(slot.at, '核定时间', slot.checkedAt, 8640000000000000)
+        integer(
+          slot.at,
+          '核定时间',
+          attendance ? Math.max(interval.start, attendance.recordedAt) : slot.checkedAt,
+          8640000000000000,
+        )
         const actor = normalize(label(slot.by, '核定人', 64))
         ensure(actor !== normalize(person.values.name), 'FORBIDDEN', '不能自行核定')
         approvedMinutes({
@@ -100,7 +130,7 @@ function verifyShifts(batch) {
       } else ensure(slot.at === null && slot.by === '', 'SHIFT', '未核定记录不能有核定信息')
       reserve(index, person.id, interval)
       const { person: id, checkedAt, minutes, by, at } = slot
-      shift.slots.push({ person: id, checkedAt, minutes, by, at })
+      shift.slots.push({ person: id, checkedAt, minutes, by, at, ...(attendance ? { attendance } : {}) })
     }
   }
   return shifts
@@ -181,10 +211,31 @@ function schedule(batch, cmd, ctx) {
     shift.slots = shift.slots.filter((s) => s !== found)
     return title + '移出班次'
   }
-  if (cmd.type === 'checkin') {
+  if (cmd.type === 'checkin' || cmd.type === 'backfill') {
+    const paper = cmd.type === 'backfill'
+    keys(cmd, ['type', 'shiftId', 'batchId', 'person', ...(paper ? ['actual', 'reason'] : [])], '签到')
     ensure(!found.checkedAt, 'DUPLICATE', '已签到')
-    found.checkedAt = ctx.now
-    return title + '登记签到'
+    ensure(
+      batch.volunteers[cmd.person - 1].source !== 'activity',
+      'ATTENDANCE',
+      '请在原活动登记签到，避免重复计时',
+    )
+    const actual = paper ? parseTime(cmd.actual) : ctx.now
+    ensure(
+      actual <= ctx.now && attendanceWindow(shift, actual),
+      'WINDOW',
+      '签到限开班前 30 分钟至班次结束前，不能预填未来时间。已结束请核对纸质记录后补录',
+    )
+    found.checkedAt = actual
+    found.attendance = attendanceDetails(shift, actual, {
+      method: paper ? 'paper' : 'live',
+      recordedAt: ctx.now,
+      by: ctx.actor,
+      reason: paper ? cmd.reason : '',
+    })
+    return (
+      title + (paper ? '补录签到 ' + localTime(actual) + ' · ' + found.attendance.reason : '登记签到')
+    )
   }
   if (cmd.type === 'correctAttendance') {
     ensure(found.checkedAt, 'ATTENDANCE', '尚未签到')
@@ -200,11 +251,25 @@ function schedule(batch, cmd, ctx) {
       return title + '撤回核定 ' + old + ' 分钟，待重新核定 · ' + reason
     }
     found.checkedAt = null
+    delete found.attendance
     return title + '撤回签到 · ' + reason
   }
   oneOf(cmd.type, ['approve'], '排班操作')
   ensure(batch.plan.hours, 'MODULE', '本批不计工时')
   ensure(found.minutes === null, 'DUPLICATE', '已核定')
+  ensure(found.checkedAt, 'ATTENDANCE', '必须先签到')
+  ensure(
+    batch.volunteers[cmd.person - 1].source !== 'activity',
+    'ATTENDANCE',
+    '请在原活动核定工时，避免重复计时',
+  )
+  ensure(
+    ctx.now >= parseTime(shift.start) &&
+      ctx.now >= (found.attendance?.recordedAt || found.checkedAt) &&
+      attendanceWindow(shift, found.checkedAt),
+    'WINDOW',
+    '请在开班和签到后核定，历史签到时间异常时请先更正',
+  )
   found.minutes = approvedMinutes({
     checkedAt: found.checkedAt,
     approvedBy: ctx.actor,
@@ -246,4 +311,4 @@ function ledger(batch) {
   }))
   return { rows, persons, minutes: sum(rows, 'minutes') }
 }
-module.exports = { choices, suggest, verifyShifts, schedule, ledger }
+module.exports = { attendanceWindow, choices, suggest, verifyShifts, schedule, ledger }

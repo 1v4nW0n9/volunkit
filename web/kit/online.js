@@ -66,10 +66,12 @@ function gate(ui) {
           slice.map((row) => [
             html`<b>${row.name}</b><small>${row.code}</small>`,
             html`${row.role}<small>${row.start}</small>`,
-            localTime(row.checkedAt),
-            row.minutes === null
-              ? button('review', '核定', 'primary mini', 'clock', row.shiftId + '/' + row.person)
-              : pill(row.minutes + ' 分钟'),
+            html`${localTime(row.checkedAt)}${row.attendance?.method === 'paper' && html`<small>${row.attendance.by} 于 ${localTime(row.attendance.recordedAt)} 补录 · ${row.attendance.reason}</small>`}`,
+            row.imported && row.minutes === null
+              ? '请在原活动办理'
+              : row.minutes === null
+                ? button('review', '核定', 'primary mini', 'clock', row.shiftId + '/' + row.person)
+                : pill(row.minutes + ' 分钟'),
           ]),
           '暂无已签到的成员',
         ),

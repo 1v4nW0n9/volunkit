@@ -115,8 +115,11 @@
       <view class="title">{{item.name}} · {{item.code}}</view>
       <view class="copy">{{item.start}} · {{item.role}}</view>
       <view wx:if="{{item.time}}" class="sub">{{item.time}} 签到</view>
-      <button wx:if="{{workspace.role==='planner'&&!item.checkedAt}}" class="btn space" data-index="{{index}}" bindtap="attendance" disabled="{{busy}}">登记签到</button>
-      <block wx:if="{{workspace.role==='reviewer'}}">
+      <view wx:if="{{item.attendance.method==='paper'}}" class="sub">{{item.attendance.by}} 于 {{item.recorded}} 补录 · {{item.attendance.reason}}</view>
+      <view wx:if="{{item.imported}}" class="sub">请在原活动办理</view>
+      <button wx:if="{{!item.imported && workspace.role==='planner'&&!item.checkedAt}}" class="btn space" data-index="{{index}}" bindtap="attendance" disabled="{{busy}}">登记签到</button>
+      <button wx:if="{{!item.imported && workspace.role==='planner'&&!item.checkedAt}}" class="soft space" data-index="{{index}}" data-paper="yes" bindtap="attendance" disabled="{{busy}}">纸质补录</button>
+      <block wx:if="{{workspace.role==='reviewer' && !item.imported}}">
         <view wx:if="{{item.minutes}}" class="tag">已核定 {{item.minutes}} 分钟</view>
         <button wx:else class="btn space" data-index="{{index}}" bindtap="attendance" disabled="{{busy}}">核定分钟</button>
       </block>

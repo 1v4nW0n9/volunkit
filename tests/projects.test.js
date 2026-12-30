@@ -603,3 +603,49 @@ test('upper-bound schedule fills 50,000 slots once and distributes minutes fairl
   assert.equal(verifyShifts(b).length, 100)
   assert.equal(suggest(b).additions.length, 0)
 })
+test('shift attendance checks wall time, records paper evidence separately and defers approval until the shift', () => {
+  let p = add(project(), { code: 'V2', name: '小麦' }, 'volunteers')
+  const start = NOW + 9 * 86400000
+  p = run(p, 'addShift', {
+    shift: {
+      role: '讲解',
+      area: '',
+      requires: '',
+      start: localTime(start),
+      minutes: 120,
+      minimum: 1,
+      maximum: 1,
+    },
+  })
+  p = run(p, 'schedule', {})
+  const target = { shiftId: 1, person: 1 }
+  const at = (now) => ({ ...ctx, now })
+  throws(() => run(p, 'checkin', target), 'WINDOW')
+  throws(() => run(p, 'approve', { ...target, minutes: 90 }), 'ATTENDANCE')
+  throws(() => run(p, 'checkin', target, at(start - 1800001)), 'WINDOW')
+  throws(() => run(p, 'checkin', target, at(start + 7200000)), 'WINDOW')
+  const checked = run(p, 'checkin', target, at(start - 1800000))
+  throws(() => run(checked, 'approve', { ...target, minutes: 90 }, at(start - 1000)), 'WINDOW')
+  const paper = { ...target, actual: localTime(start + 60000), reason: '对照纸质签到表' }
+  throws(() => run(p, 'backfill', paper, at(start)), 'WINDOW')
+  throws(() => run(p, 'backfill', { ...paper, reason: '' }, at(start + 86400000)), 'TEXT')
+  const when = at(start + 86400000)
+  const fixed = run(p, 'backfill', paper, when)
+  const slot = fixed.batches[0].shifts[0].slots[0]
+  assert.equal(slot.checkedAt, start + 60000)
+  assert.deepEqual(slot.attendance, {
+    method: 'paper',
+    by: ctx.actor,
+    recordedAt: when.now,
+    reason: paper.reason,
+  })
+  assert.deepEqual(restore(fixed), fixed)
+  const invalid = copy(fixed)
+  invalid.batches[0].shifts[0].slots[0].attendance.recordedAt = start
+  assert.throws(() => restore(invalid))
+  throws(() => run(fixed, 'checkin', target, when), 'DUPLICATE')
+  const approved = run(fixed, 'approve', { ...target, minutes: 90 }, when)
+  assert.equal(ledger(batch(approved)).minutes, 90)
+  const corrected = run(fixed, 'correctAttendance', { ...target, reason: '错误' }, when)
+  assert.equal(batch(corrected).shifts[0].slots[0].attendance, undefined)
+})

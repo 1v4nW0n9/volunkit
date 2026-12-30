@@ -270,7 +270,7 @@ function shifts(ui, b) {
   if (ui.sheet === 'volunteers')
     return html`<div class="stack">${toolbar}${records(ui, b, 'volunteers')}</div>`
   return html`<div class="stack">${toolbar}
-    <div class="panel box flex wrap between"><div><h2>安排班次</h2><p class="small">先登记可用人员和资质，再安排岗位。建议方案需要人工确认。</p></div>
+    <div class="panel box flex wrap between"><div><h2>安排班次</h2><p class="small">现场签到从开班前 30 分钟到计划结束前。漏签请核实后补录。</p></div>
       <div class="flex wrap">${compact('import', '导入人员', 'volunteers', 'upload')}${compact('shift', '新增班次', null, 'plus', 'primary')}${compact('suggest', '排班建议', null, 'switch')}</div></div>
     ${!b.shifts.length && empty('还没有班次。可为不同岗位、区域、时间段分别设班。', line('shift', '新增班次'))}
     ${b.shifts.map((s) =>
@@ -285,11 +285,17 @@ function shifts(ui, b) {
           const ids = s.id + '/' + p.person
           return [
             member.name + ' · ' + member.code,
-            p.checkedAt ? localTime(p.checkedAt) + ' 已签到' : '待签到',
             p.checkedAt
-              ? html`<div class="flex wrap">${p.minutes ? pill(p.minutes + ' 分钟') : b.plan.hours ? compact('approve', '核定分钟', ids, 'clock') : '仅出勤'}
+              ? html`${localTime(p.checkedAt)} 已签到${p.attendance?.method === 'paper' && html`<small>${p.attendance.by} 于 ${localTime(p.attendance.recordedAt)} 补录 · ${p.attendance.reason}</small>`}`
+              : '待签到',
+            b.volunteers[p.person - 1].source === 'activity'
+              ? p.minutes
+                ? pill(p.minutes + ' 分钟')
+                : '请在原活动办理'
+              : p.checkedAt
+                ? html`<div class="flex wrap">${p.minutes ? pill(p.minutes + ' 分钟') : b.plan.hours ? compact('approve', '核定分钟', ids, 'clock') : '仅出勤'}
             ${ui.role === 'admin' && b.volunteers[p.person - 1].source !== 'activity' && line('correctAttendance', p.minutes ? '撤回核定' : '撤回签到', ids, null)}</div>`
-              : html`<div class="flex wrap">${line('unassign', '移出', ids, null)}${compact('checkin', '登记签到', ids, 'check')}</div>`,
+                : html`<div class="flex wrap">${line('unassign', '移出', ids, null)}${compact('checkin', '登记签到', ids, 'check')}${line('backfill', '纸质补录', ids, null)}</div>`,
           ]
         }),
         '等待安排志愿者',

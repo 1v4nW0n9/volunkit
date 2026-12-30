@@ -54,7 +54,12 @@ Page({
     if (workspace.grants)
       for (const g of workspace.grants) g.until = g.expires ? local(g.expires) : '未设期限'
     if (workspace.events) for (const e of workspace.events) e.time = local(e.at)
-    if (workspace.rows) for (const r of workspace.rows) if (r.checkedAt) r.time = local(r.checkedAt)
+    if (workspace.rows)
+      for (const r of workspace.rows)
+        if (r.checkedAt) {
+          r.time = local(r.checkedAt)
+          if (r.attendance) r.recorded = local(r.attendance.recordedAt)
+        }
     if (workspace.pending) workspace.pending.label = modes[workspace.pending.to]
     if (cmd.type === 'workspaceInstall') this.pendingFile = null
     else this.discardPreview()
@@ -286,6 +291,13 @@ Page({
     if (!r) return
     const approve = w.role === 'reviewer'
     const operation = { type: approve ? 'approve' : 'checkin', person: r.person, shiftId: r.shiftId }
+    if (e.currentTarget.dataset.paper === 'yes') {
+      operation.type = 'backfill'
+      operation.actual = await input('实际到场时间（北京时间）', 'YYYY-MM-DD HH:mm', r.start)
+      if (!operation.actual) return
+      operation.reason = await input('核对原始签到表', '请填写补录原因与依据')
+      if (!operation.reason) return
+    }
     if (approve) {
       const minutes = await input('核定服务分钟', '最多 ' + r.maximum + ' 分钟', String(r.maximum))
       if (minutes === null) return
@@ -293,7 +305,7 @@ Page({
     }
     if (
       await ask(
-        approve ? '确认核定' : '确认签到',
+        approve ? '确认核定' : operation.type === 'backfill' ? '确认补录' : '确认签到',
         r.name + ' · ' + r.role + ' · ' + r.start + (approve ? ' · ' + operation.minutes + ' 分钟' : ''),
       )
     )

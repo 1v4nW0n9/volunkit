@@ -55,7 +55,8 @@ function projection(p, b, role) {
       ? []
       : b.shifts.map((s) => ({
           ...s,
-          slots: s.slots.map(({ person, checkedAt }) => ({
+          slots: s.slots.map(({ person, checkedAt, attendance }) => ({
+            ...(attendance ? { attendance } : {}),
             person,
             checkedAt,
             minutes: null,
@@ -82,6 +83,8 @@ function reviewRows(batch, attendance = false) {
         name,
         code,
         checkedAt: slot.checkedAt,
+        ...(slot.attendance ? { attendance: slot.attendance } : {}),
+        imported: batch.volunteers[slot.person - 1].source === 'activity',
         minutes: attendance ? null : slot.minutes,
       })
     }
@@ -208,9 +211,15 @@ function staffChange(project, grant, input, actor, batch) {
   } else if (grant.role === 'planner') {
     ensure(
       (tableOp && input.kind === 'volunteers') ||
-        ['addShift', 'editShift', 'assignShift', 'removeShift', 'schedule', 'checkin'].includes(
-          input.type,
-        ),
+        [
+          'addShift',
+          'editShift',
+          'assignShift',
+          'removeShift',
+          'schedule',
+          'checkin',
+          'backfill',
+        ].includes(input.type),
       'ACCESS',
       '仅可排班和登记签到',
     )

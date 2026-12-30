@@ -97,7 +97,20 @@ function sheets(project, batch) {
     result.push({
       name: '排班与签到',
       rows: [
-        ['岗位', '分组', '班次开始', '计划分钟', '成员编号', '成员代号', '签到时间', '核定分钟'],
+        [
+          '岗位',
+          '分组',
+          '班次开始',
+          '计划分钟',
+          '成员编号',
+          '成员代号',
+          '签到时间',
+          '核定分钟',
+          '登记方式',
+          '录入时间',
+          '登记人',
+          '补录原因',
+        ],
         ...batch.shifts.flatMap((s) =>
           (s.slots.length ? s.slots : [null]).map((p) => {
             const person = p && batch.volunteers[p.person - 1].values
@@ -110,6 +123,16 @@ function sheets(project, batch) {
               person?.name || '待安排',
               p?.checkedAt ? localTime(p.checkedAt) : '',
               p?.minutes || '',
+              p?.attendance
+                ? p.attendance.method === 'paper'
+                  ? '补录'
+                  : '现场'
+                : p?.checkedAt
+                  ? '历史记录'
+                  : '',
+              p?.attendance ? localTime(p.attendance.recordedAt) : '',
+              p?.attendance?.by || '',
+              p?.attendance?.reason || '',
             ]
           }),
         ),

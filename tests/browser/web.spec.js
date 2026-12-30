@@ -526,7 +526,7 @@ test('two invited people on batch 2 can check in and review minutes without the 
           role: '讲解',
           area: '河谷',
           requires: '基础培训',
-          start: '2027-04-06 09:00',
+          start: require('../../core/validate').localTime(Date.now() - 60000),
           minutes: 120,
           minimum: 1,
           maximum: 1,

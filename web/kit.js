@@ -1,5 +1,5 @@
 const { html, site, app, dialog, toast, download, clipboard } = require('./base')
-const { field, number, select, form, grid, failure, check } = require('./kit/parts')
+const { field, number, date, select, form, grid, failure, check } = require('./kit/parts')
 const { home, help, savePackage, deployForm, starterForm } = require('./kit/home')
 const { starter } = require('../io/deployment')
 const { board, menu, filtered } = require('./kit/board')
@@ -359,6 +359,16 @@ function staffing(action, value) {
       (f) => mutate({ type: action, ...target, reason: f.reason }),
     )
   }
+  if (action === 'backfill')
+    return form(
+      '补录 ' + who + ' 的签到',
+      html`<div class="stack"><p>${shift.start} · ${shift.role}。请对照纸质签到表，实际到场须在开班前 30 分钟至计划结束前。录入时间另外保存。</p>
+    ${date('actual', '实际到场时间（北京时间）', shift.start)}
+    ${field('reason', '补录原因与依据', '', { limit: 80, required: true })}</div>`,
+      '确认补录',
+      (f) =>
+        mutate({ type: 'backfill', ...target, actual: f.actual.replace('T', ' '), reason: f.reason }),
+    )
   if (action === 'approve') {
     return form(
       '核定 ' + who + ' 的工时',
@@ -617,7 +627,7 @@ const actions = {
   logout,
   claim: (key) => mutate({ type: 'claim', id: +key }),
 }
-for (const action of ['staff', 'checkin', 'unassign', 'approve', 'correctAttendance'])
+for (const action of ['staff', 'checkin', 'backfill', 'unassign', 'approve', 'correctAttendance'])
   actions[action] = (key) => staffing(action, key)
 document.addEventListener('click', async (e) => {
   const btn = e.target.closest('button[data-action]')

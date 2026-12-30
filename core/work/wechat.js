@@ -217,8 +217,21 @@ function perform(state, ctx, user, input) {
   const cmd = input.operation
   if (grant.role === 'planner' || grant.role === 'reviewer') {
     const approve = grant.role === 'reviewer'
-    ensure(cmd?.type === (approve ? 'approve' : 'checkin'), 'ACCESS', '仅可处理授权的出勤操作')
-    keys(cmd, ['type', 'shiftId', 'person', ...(approve ? ['minutes'] : [])], '出勤操作')
+    ensure(
+      approve ? cmd?.type === 'approve' : ['checkin', 'backfill'].includes(cmd?.type),
+      'ACCESS',
+      '仅可处理授权的出勤操作',
+    )
+    keys(
+      cmd,
+      [
+        'type',
+        'shiftId',
+        'person',
+        ...(approve ? ['minutes'] : cmd.type === 'backfill' ? ['actual', 'reason'] : []),
+      ],
+      '出勤操作',
+    )
   }
   const operation = grant.role === 'worker' ? cmd : { ...cmd, batchId: grant.batchId }
   checkRevision(w.project, grant, input.revision, operation, w.recent)
