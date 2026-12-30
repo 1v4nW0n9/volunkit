@@ -446,3 +446,24 @@ test('at 90% new reservations and applications stop but release, check-in, settl
   assert.equal(c.data().state.records[0].minutes, 80)
   assert.ok((await c.call('operator', { type: 'view' })).view.storage.reserved)
 })
+test('cloud failure diagnostics only include recognized operations, categories and codes', async () => {
+  const logs = []
+  const main = handler({
+    db: {
+      collection() {
+        throw new Error('confidential value')
+      },
+    },
+    appId: APPID,
+    adminIds: [],
+    config: defaults(),
+    getContext: () => ({ APPID, OPENID: 'private actor' }),
+    log: (item) => logs.push(item),
+  })
+  assert.equal((await main({ type: 'view' })).code, 'STORAGE')
+  assert.equal((await main({ type: 'private actor' })).code, 'STORAGE')
+  assert.deepEqual(logs, [
+    { name: 'Error', operation: 'view', code: 'STORAGE' },
+    { name: 'TypeError', operation: 'unknown', code: 'STORAGE' },
+  ])
+})

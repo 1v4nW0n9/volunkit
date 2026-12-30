@@ -280,4 +280,4 @@ function store(file, adminKey, clock = Date.now) {
   }
   return { operate, close: () => db.close(), role: (key) => members.authorize(key, clock()).role }
 }
-module.exports = { store, random }
+module.exports = { store, random, ops }

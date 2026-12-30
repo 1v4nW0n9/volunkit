@@ -219,3 +219,90 @@ test('intake budgets survive restart, count rejected attempts, exempt retries an
   assert.throws(() => db.operate(a, submit('fourth-entry')), { code: 'INTAKE_LIMIT' })
   assert.throws(() => owner(issue('desk', '值班')), { code: 'ACCESS' })
 })
+test('invalid, oversized, interrupted and timed out bodies never enter a transaction and diagnostics are bounded', async (t) => {
+  const http = require('node:http')
+  const { once } = require('node:events')
+  const key = random()
+  const seen = [],
+    logs = []
+  const db = {
+    role: () => 'worker',
+    operate: (_, body) => {
+      seen.push(body.op)
+      if (body.op === 'view') throw Object.assign(new TypeError(key), { code: 'ERR_SQLITE_ERROR' })
+      throw Object.assign(new Error(key), { name: key, code: key })
+    },
+  }
+  const server = webServer(db, '', 'https://test.invalid', {
+    bodyTimeout: 120,
+    log: (item) => logs.push(item),
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  assert.ok(server.requestTimeout > 120000)
+  const send = (write, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          port: server.address().port,
+          host: '127.0.0.1',
+          path: '/api',
+          method: 'POST',
+          headers: {
+            host: 'test.invalid',
+            authorization: 'Bearer ' + key,
+            'content-type': 'application/json',
+            ...headers,
+          },
+        },
+        (res) => {
+          let content = ''
+          res
+            .setEncoding('utf8')
+            .on('data', (part) => (content += part))
+            .on('end', () => resolve({ status: res.statusCode, ...JSON.parse(content) }))
+        },
+      )
+      req.setTimeout(3000, () => req.destroy(new Error('response timeout')))
+      req.on('error', reject)
+      write(req)
+    })
+  assert.equal((await send((r) => r.end('{}'), { 'content-type': 'text/plain' })).status, 415)
+  assert.equal((await send((r) => r.end('{'))).status, 400)
+  assert.equal((await send((r) => r.end(Buffer.from([0x22, 0xff, 0x22])))).status, 400)
+  const extra = 'a'.repeat(17000)
+  assert.equal((await send((r) => r.end(extra))).status, 413)
+  assert.equal(
+    (
+      await send((r) => {
+        r.write('[')
+        r.end(extra)
+      })
+    ).status,
+    413,
+  )
+  assert.equal((await send((r) => r.write('{'))).status, 408)
+  const accepted = once(server, 'request')
+  let pending
+  const stop = send((r) => {
+    pending = r
+    r.write('{"op":"apply"}')
+  }).catch((e) => e.code)
+  const [incoming] = await accepted
+  const closed = once(incoming, 'aborted')
+  pending.destroy()
+  await closed
+  assert.equal(await stop, 'ECONNRESET')
+  assert.deepEqual(seen, [])
+  assert.deepEqual(logs, [])
+  for (const op of ['view', key]) {
+    const response = await send((r) => r.end(JSON.stringify({ op })))
+    assert.equal(response.status, 500)
+    assert.equal(JSON.stringify(response).includes(key), false)
+  }
+  assert.deepEqual(logs, [
+    { name: 'TypeError', operation: 'view', code: 'ERR_SQLITE_ERROR' },
+    { name: 'Error', operation: 'unknown', code: 'SERVER' },
+  ])
+})

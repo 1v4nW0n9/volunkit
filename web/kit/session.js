@@ -24,7 +24,10 @@ function connect(ui, { clear, adopt, render }) {
       nonce = generation
     for (let i = 0; i < 2; ++i) {
       const controller = new AbortController()
-      const timer = window.setTimeout(() => controller.abort(), body.op === 'sync' ? 8000 : 45000)
+      const timer = window.setTimeout(
+        () => controller.abort(),
+        body.op === 'sync' ? 8000 : payload.length > 64 * 1024 ? 135000 : 45000,
+      )
       try {
         const response = await fetch('/api', {
           method: 'POST',

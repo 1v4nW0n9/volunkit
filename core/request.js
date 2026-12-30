@@ -71,4 +71,5 @@ function request(state, ctx, input) {
   }
 }
 
-module.exports = { request }
+const operations = [...Object.keys(fields), ...Object.keys(actions), 'view', 'report', 'projectExport']
+module.exports = { request, operations }

@@ -451,3 +451,80 @@ test('role rehearsal shares the actual restricted views without a network or acc
   await make(p)
   await expect(action(p, 'rehearse')).toHaveCount(0)
 })
+test('spreadsheet import rejects oversized declarations, document types, macros, external or hidden sheets and invalid shared strings', async ({
+  page: p,
+}) => {
+  const { strToU8, strFromU8, zipSync } = require('fflate')
+  await make(p, 'patrol')
+  await click(p, 'go', 'hours')
+  await click(p, 'import', 'hours')
+  const original = writeExcel([{ name: '测试', rows: [['编号'], ['演练']] }])
+  const book = 'xl/workbook.xml',
+    rel = 'xl/_rels/workbook.xml.rels',
+    sheet = 'xl/worksheets/sheet1.xml'
+  const variants = [
+    [
+      '工作簿过大',
+      (_bytes, parts) => {
+        for (let i = 0; i < 301; i++) parts['extra/' + i] = new Uint8Array(0)
+      },
+    ],
+    [
+      '无法读取 XLSX',
+      (bytes) => {
+        // Change only a size declaration. No large or highly compressed payload.
+        const offset = bytes.indexOf(Buffer.from([0x50, 0x4b, 1, 2]))
+        expect(offset).toBeGreaterThan(0)
+        bytes.writeUInt32LE(25 * 1024 * 1024, offset + 24)
+        return bytes
+      },
+    ],
+    [
+      '文档类型',
+      (_bytes, parts) => {
+        parts[book] = strToU8('<!DOCTYPE workbook>' + strFromU8(parts[book]).replace(/<\?xml.*?\?>/, ''))
+      },
+    ],
+    [
+      '不含宏',
+      (_bytes, parts) => {
+        parts['xl/vbaProject.bin'] = new Uint8Array(0)
+      },
+    ],
+    [
+      '无法读取 XLSX',
+      (_bytes, parts) => {
+        parts[rel] = strToU8(strFromU8(parts[rel]).replace('Target=', 'TargetMode="External" Target='))
+      },
+    ],
+    [
+      '第一张表已隐藏',
+      (_bytes, parts) => {
+        parts[book] = strToU8(strFromU8(parts[book]).replace('<sheet ', '<sheet state="veryHidden" '))
+      },
+    ],
+    [
+      '无法读取 XLSX',
+      (_bytes, parts) => {
+        parts['xl/sharedStrings.xml'] = strToU8('<sst><si><t>测试</t></si></sst>')
+        parts[sheet] = strToU8(
+          strFromU8(parts[sheet]).replace(/<c [^>]+>.*?<\/c>/, '<c r="A1" t="s"><v>1</v></c>'),
+        )
+      },
+    ],
+  ]
+  for (const [text, change] of variants) {
+    const parts = unzipSync(original)
+    const bytes = change(Buffer.from(original), parts) || Buffer.from(zipSync(parts))
+    await field(p, 'upload').setInputFiles({
+      name: 'invalid.xlsx',
+      mimeType: 'application/octet-stream',
+      buffer: bytes,
+    })
+    await submit(p)
+    await expect(p.locator('dialog .error')).toContainText(text)
+    await expect(field(p, 'upload')).toBeVisible()
+  }
+  await click(p, 'dismiss')
+  await expect(p.locator('main')).toContainText('已核定 0 分钟')
+})

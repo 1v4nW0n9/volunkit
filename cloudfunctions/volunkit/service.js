@@ -2,7 +2,8 @@
 const { randomBytes, randomInt } = require('node:crypto')
 const { RuleError, ensure } = require('../../core/validate')
 const { emptyState } = require('../../core/engine')
-const { request } = require('../../core/request')
+const { request, operations } = require('../../core/request')
+const { diagnostic } = require('../../core/diagnostics')
 
 const { readOnly } = require('../../core/operations')
 const {
@@ -62,7 +63,7 @@ async function consistentRead(db, load, hydrate) {
     }
   }
 }
-function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) {
+function handler({ db, appId, config, getContext, adminIds, clock = Date.now, log = console.error }) {
   return async function main(input) {
     try {
       const { APPID, OPENID } = getContext()
@@ -141,6 +142,8 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
         return withUsage(latest, reply)
       })
     } catch (error) {
+      if (!(error instanceof RuleError) || ['BUSY', 'STORAGE'].includes(error.code))
+        diagnostic(log, error, input?.type, operations, 'STORAGE')
       if (error instanceof RuleError) return { ok: false, code: error.code, message: error.message }
       // SDK errors can include credentials, OpenIDs or document contents.
       return { ok: false, code: 'STORAGE', message: '云端暂不可用，请核对云环境或稍后刷新重试' }
