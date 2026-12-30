@@ -636,3 +636,31 @@ test('a second team opens a rules-only file, binds its identity and supplies a f
   await submit(p)
   await expect(p.locator('h1')).toContainText('追加新批次')
 })
+test('spreadsheet reimport compares fields before appending, exports conflicts and leaves prior units intact', async ({
+  page: p,
+}) => {
+  await make(p, 'community')
+  const header = '明细编号,楼栋,房号,套餐,份数'
+  const original = 'P01,1栋,101,水,100'
+  const source = header + '\n' + original
+  await paste(p, 'demands', source)
+  const check = async (text) => {
+    await click(p, 'import', 'demands')
+    await field(p, 'paste').fill(text)
+    await submit(p)
+    await submit(p)
+  }
+  await check(source)
+  await expect(p.locator('dialog')).toContainText('无需追加')
+  await submit(p)
+  await check(source + '\nP01,1栋,101,水,35\nP02,1栋,102,水,12')
+  await expect(p.locator('dialog')).toContainText('1 条新增 · 1 条内容相同已跳过 · 1 条冲突')
+  const report = await downloaded(p, () => click(p, 'differences'))
+  expect(report.toString()).toContain('"份数","100","35"')
+  await submit(p)
+  await click(p, 'save')
+  const saved = restore(JSON.parse((await downloaded(p, () => submit(p))).toString()))
+  expect(saved.revision).toBe(3)
+  expect(saved.batches[0].demands).toHaveLength(2)
+  expect(saved.batches[0].demands[0].values.quantity).toBe('100')
+})

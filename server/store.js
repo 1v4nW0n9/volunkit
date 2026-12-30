@@ -110,10 +110,15 @@ function store(file, adminKey, clock = Date.now) {
       )
       return { project, result: { ...readJSON(previous.result), replayed: true } }
     }
+    /** @type {{imported?:{added:number,unchanged:number,conflicts:number}}} */
+    const stats = {}
     const encoded = new WeakMap()
     const ctx = {
       now,
       reportFor,
+      imported: (summary) => {
+        stats.imported = summary
+      },
       encoded: (project, json) => {
         encoded.set(project, json)
       },
@@ -133,6 +138,10 @@ function store(file, adminKey, clock = Date.now) {
       const updated = scopedChange(project, grant, body.data, ctx)
       project = updated.project
       result = updated.result
+    }
+    if (stats.imported) {
+      Object.assign(result, stats)
+      if (!stats.imported.added) return { project, result: { ...result, noChange: true } }
     }
     activate()
     persist(project, encoded.get(project))
@@ -279,7 +288,7 @@ function store(file, adminKey, clock = Date.now) {
         result = updated.result
       }
     }
-    if (!['view', 'signin'].includes(op) && !result.replayed)
+    if (!['view', 'signin'].includes(op) && !result.replayed && !result.noChange)
       db.exec('UPDATE control SET cursor=cursor+1')
     return { view: view(grant, project, now, baseline, reportFor), result, cursor: version() }
   }

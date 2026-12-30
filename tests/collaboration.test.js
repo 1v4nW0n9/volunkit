@@ -600,3 +600,28 @@ test('server requires separate personal grants, rechecks staff on a stale public
   denial(submit, 'WINDOW')
   assert.equal(owner({ op: 'view' }).view.project.batches[1].demands.length, 4)
 })
+test('a repeated spreadsheet does not consume an operation or refresh every session, and a mixed retry preserves the job', (t) => {
+  const { owner, send, member } = setup(t)
+  const key = member('录入员', 'desk').session
+  const input = (revision, values) =>
+    apply(revision, {
+      type: 'import',
+      batchId: 2,
+      kind: 'demands',
+      rows: values.map((values) => ({ values })),
+    })
+  const row = person('新甲')
+  const added = send(key, input(rev, [row]))
+  const noop = send(key, input(rev + 1, [row]))
+  assert.equal(noop.result.noChange, true)
+  assert.equal(noop.cursor, added.cursor)
+  assert.equal(noop.view.revision, rev + 1)
+  owner(apply(rev + 1, { type: 'assign', id: 4, owner: '专员', batchId: 2 }))
+  const mixed = input(rev + 2, [row, { ...row, reference: '其他人' }, person('新乙')])
+  assert.deepEqual(send(key, mixed).result.imported, { added: 1, unchanged: 1, conflicts: 1 })
+  assert.equal(send(key, mixed).result.replayed, true)
+  const after = owner({ op: 'view' }).view.project.batches[1].demands
+  assert.equal(after[3].task.owner, '专员')
+  assert.equal(after[3].values.reference, row.reference)
+  assert.equal(after.length, 5)
+})

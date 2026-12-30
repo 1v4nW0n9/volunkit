@@ -796,3 +796,57 @@ test('a transferable method contains no labels, packet, credentials, or roster a
   const priority = readMethod(method({ ...plan, strategy: 'priority' }))
   throws(() => freshPlan(priority, { until: plan.until }, NOW), 'LIST')
 })
+test('reimport skips existing sheet records, reports conflicts and keeps both assignments and manual corrections', () => {
+  const { compareImport } = require('../core/work/import')
+  const row = {
+    line: 2,
+    values: { code: 'F01', reference: '201', area: '一号楼', resource: '水', quantity: '100' },
+  }
+  const apply = (p, rows) => run(p, 'import', { kind: 'demands', rows })
+  const first = apply(project('materials'), [row])
+  assert.equal(view(first).units, 100)
+  assert.equal(apply(first, [row]), first)
+  const busy = run(first, 'assign', { id: 1, owner: '执行甲' })
+  assert.equal(apply(busy, [{ ...row, line: 5 }]), busy)
+  const changed = { line: 3, values: { ...row.values, code: 'Ｆ０１', quantity: '35' } }
+  const extra = { line: 4, values: { ...row.values, code: 'F02', quantity: '30' } }
+  const mix = [row, changed, extra]
+  const diff = compareImport(batch(busy), 'demands', mix)
+  assert.deepEqual([diff.unchanged, diff.conflicts.length, diff.additions.length], [1, 1, 1])
+  assert.deepEqual(diff.conflicts[0].differences.at(-1), { key: 'quantity', before: '100', after: '35' })
+  assert.equal(apply(busy, [changed]), busy)
+  const next = apply(busy, mix)
+  assert.deepEqual(batch(busy).demands[0], batch(next).demands[0])
+  assert.equal(view(next).units, 130)
+  assert.match(next.audit.at(-1).message, /跳过相同 1 条、冲突 1 条/)
+  const corrected = run(next, 'edit', {
+    kind: 'demands',
+    id: 2,
+    values: { ...extra.values, code: 'F03', quantity: '40' },
+  })
+  const restored = restore(copy(corrected))
+  assert.equal(apply(restored, mix), restored)
+  assert.equal(view(restored).units, 140)
+  const manual = add(restored, { ...row.values, code: 'F04' })
+  assert.equal(apply(manual, [{ values: { ...row.values, code: 'f04' } }]), manual)
+  const excluded = run(restored, 'exclude', { kind: 'demands', id: 2, reason: '已取消' })
+  assert.equal(apply(excluded, [extra]), excluded)
+  throws(() => apply(excluded, [{ ...row, line: -1 }]), 'INVALID')
+})
+test('repeat volunteer and service sheets do not displace scheduled people or double-count existing sessions', () => {
+  let p = run(linked(), 'schedule')
+  const load = (kind, values) => run(p, 'import', { kind, rows: [{ values }] })
+  const person = { code: 'V甲', name: '新成员' }
+  assert.equal(load('volunteers', person), p)
+  const old = {
+    code: 'old',
+    member: '甲',
+    checkin: localTime(NOW - 86400000),
+    minutes: '105',
+    reviewer: '乙',
+  }
+  p = load('hours', old)
+  assert.equal(load('hours', old), p)
+  assert.equal(load('hours', { ...old, code: 'new', minutes: '15' }), p)
+  assert.equal(ledger(batch(p)).minutes, 105)
+})

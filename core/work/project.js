@@ -16,6 +16,7 @@ const {
   policy,
 } = require('./plan')
 const { requireOpen, confirmOpening, resetOpening } = require('./opening')
+const { compareImport } = require('./import')
 const { fields, inspect } = require('./inspect')
 const { schedule, verifyShifts } = require('./shifts')
 
@@ -242,6 +243,20 @@ function protect(batch, report = inspect(batch), checkShifts = true) {
 // One reducer for file, web and WeChat. Adapters authenticate the caller and
 // provide the clock and random draws. No command may set its own revision.
 function change(project, cmd, ctx) {
+  let skipped = ''
+  if (cmd.type === 'import') {
+    const diff = compareImport(batchOf(project, cmd.batchId), cmd.kind, cmd.rows)
+    const counts = {
+      added: diff.additions.length,
+      unchanged: diff.unchanged,
+      conflicts: diff.conflicts.length,
+    }
+    if (ctx.imported) ctx.imported(counts)
+    if (!counts.added) return project
+    cmd = { ...cmd, rows: diff.additions }
+    if (counts.unchanged || counts.conflicts)
+      skipped = ` · 跳过相同 ${counts.unchanged} 条、冲突 ${counts.conflicts} 条`
+  }
   ensure(project.revision < MAX_AUDIT, 'AUDIT', '操作记录已满，请归档后新建项目')
   const revision = project.revision + 1
   const next = { ...project, revision, batches: project.batches.slice() }
@@ -297,7 +312,7 @@ function change(project, cmd, ctx) {
       // Reallocation or a change to the terms invalidates all older task views.
       for (const row of batch.demands) row.version = revision
     }
-    message += resetOpening(batch, cmd)
+    message += skipped + resetOpening(batch, cmd)
     const report = reportFor(batch)
     if (cmd.type === 'submit') {
       const result = report.lines[report.lines.length - 1]
