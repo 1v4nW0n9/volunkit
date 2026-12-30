@@ -37,6 +37,21 @@ after(() => {
   if (scratch) fs.rmSync(scratch, { recursive: true, force: true })
 })
 
+test('the offline review can rebuild itself but leaves unrelated files intact', () => {
+  const { writeReview } = require('../labs/reuse/build')
+  const dist = path.join(scratch, 'review')
+  const html = path.join(dist, 'reuse.html')
+  writeReview(dist)
+  const first = fs.readFileSync(html, 'utf8')
+  assert.ok(first.includes('Copyright (c) 2026 VolunKit contributors'))
+  assert.ok(!first.includes('{{script}}'))
+  writeReview(dist)
+  assert.equal(fs.readFileSync(html, 'utf8'), first)
+  fs.writeFileSync(html, 'unrelated')
+  assert.throws(() => writeReview(dist), /请先移走/)
+  assert.equal(fs.readFileSync(html, 'utf8'), 'unrelated')
+})
+
 test('init is repeatable and never replaces an existing private team', () => {
   const base = path.join(scratch, 'init')
   fs.mkdirSync(base)

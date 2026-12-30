@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>岗位试算与项目选型 · VolunKit</title>
+    <link rel="icon" href="{{sprout}}" />
+    <style>
+      {{style}}
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="wordmark">
+          <img width="35" height="35" src="{{sprout}}" alt="" /> VolunKit <span>研究手册</span>
+        </div>
+        <nav aria-label="手册章节">
+          <button data-section="trial" aria-pressed="true">岗位试算</button>
+          <button data-section="review" aria-pressed="false">项目选型 <span>12</span></button>
+        </nav>
+        <span class="offline">离线版 · 虚构数据</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <section id="trial" aria-labelledby="trial-title">
+        <div class="intro">
+          <div>
+            <div class="kicker">亲子导赏 &nbsp; / &nbsp; 岗位与资质</div>
+            <h1 id="trial-title">人手够了，能开放预约吗？</h1>
+            <p>每人限一个岗位。只有资质覆盖活动全程、且已确认的人，才计入对应岗位。</p>
+          </div>
+          <button class="reset" data-reset>↺　重新试算</button>
+        </div>
+        <div class="workbench">
+          <div class="paper board">
+            <div class="board-top">
+              <h2>现场排班</h2>
+              <span id="headcount"></span>
+            </div>
+            <div id="rows"></div>
+            <div class="settings">
+              <h3>改变条件</h3>
+              <p>调整任一条件，会从初始名单重新试算。</p>
+              <div class="choices">
+                <fieldset>
+                  <legend>助教最低人数</legend>
+                  <div class="switcher">
+                    <button data-min="2" aria-pressed="false">2 人</button>
+                    <button data-min="3" aria-pressed="true">3 人</button>
+                    <button data-min="4" aria-pressed="false">4 人</button>
+                  </div>
+                </fieldset>
+                <div class="checks">
+                  <label><input type="checkbox" name="willing" checked />林溪愿意调岗</label>
+                  <label><input type="checkbox" name="valid" checked />急救资质覆盖全程</label>
+                  <label><input type="checkbox" name="standby" checked />安禾可补位</label>
+                  <label><input type="checkbox" name="photographer" checked />安排摄影</label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="paper path">
+            <img class="cover" alt="" src="{{estuary}}" width="480" height="165" />
+            <div class="flow">
+              <div id="result" aria-live="polite" aria-atomic="true"></div>
+              <button id="advance"></button>
+              <div id="bookings"></div>
+            </div>
+          </div>
+        </div>
+        <details class="notes">
+          <summary>试算如何工作？</summary>
+          <p>
+            本场活动从 09:30 到
+            11:30。林溪通过基础和急救培训，安禾通过基础培训。取消“急救资质覆盖全程”时，林溪的急救证在
+            11:29 到期。
+          </p>
+          <p>
+            建议只考虑符合条件且表达意愿的成员。正式调岗需要本人同意。此处模拟林溪先交回原岗位，再提交安全保障申请，等待审核期间两个岗位都不占用。摄影是可选岗，最多两人。
+          </p>
+          <p>
+            所有必需岗位达标后，领队和另一位转发人依次确认。试着预约一户家庭，再让安全保障人员退出，观察原预约与邀请是否保留。
+          </p>
+          <p>
+            沿用现有的资格、时间和家庭容量规则。此页不读取账号、不联网发消息、不修改正式模板，刷新会重置数据。项目选型里的证据链接需要联网打开。
+          </p>
+        </details>
+      </section>
+      <section id="review" aria-labelledby="review-title" hidden>
+        <div class="intro">
+          <div>
+            <div class="kicker">选型记录 &nbsp; / &nbsp; 2026 年 12 月 29 日</div>
+            <h1 id="review-title">哪些值得直接复用？</h1>
+            <p>
+              9 项有 MIT 文本且未见明显冲突，2 项未见项目级许可，1 项声明矛盾。点击证据可查看固定版本。
+            </p>
+          </div>
+        </div>
+        <div class="filters" role="group" aria-label="筛选项目">
+          <button data-filter="all" aria-pressed="true">全部 12</button>
+          <button data-filter="business" aria-pressed="false">业务项目 6</button>
+          <button data-filter="library" aria-pressed="false">组件与示例 6</button>
+          <button data-filter="hold" aria-pressed="false">许可需澄清 3</button>
+        </div>
+        <div id="catalog"></div>
+        <p class="footnote">
+          这里记录工程选择。实际分发前要核查所用版本、依赖、字体和图片，并附带适用的版权与许可声明。
+        </p>
+      </section>
+    </main>
+    <footer class="wrap">VolunKit　/　独立研究示例 · 不接入正式小程序或云端</footer>
+    <script>
+      {{script}}
+    </script>
+  </body>
+</html>

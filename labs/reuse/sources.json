@@ -1,0 +1,188 @@
+[
+  {
+    "name": "ephios",
+    "repo": "ephios-dev/ephios",
+    "rev": "a9e5ddcd9666e700bf5b1f8da8286eb5acea478d",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "优先借鉴",
+    "focus": "一场活动，多个岗位",
+    "reason": "把报名方式和岗位人数分开。按岗位核验资质和缺口，先给调岗建议，等本人同意及必要的审核后才计入。保留现有签到和核时规则，不引入 Django 或 SciPy。",
+    "evidence": {
+      "报名与班次": "docs/user/events/signup.rst#L4-L85",
+      "岗位缺口": "src/ephios/plugins/baseshiftstructures/structure/named_teams.py#L142-L215",
+      "资质组合": "src/ephios/plugins/baseshiftstructures/structure/qualification_mix.py#L60-L125",
+      "排班算法": "src/ephios/core/services/matching.py#L123-L215",
+      "资质有效期": "src/ephios/core/models/users.py#L298-L389",
+      "工时统计": "src/ephios/core/views/workinghours.py#L68-L101",
+      "审批处理": "src/ephios/core/consequences.py#L85-L165"
+    },
+    "group": "business"
+  },
+  {
+    "name": "WebVol",
+    "repo": "dongdaxiaofeizao/WebVol",
+    "rev": "a23fe9c81be233159acfa88e38da67b7e21db9e6",
+    "license": "未见项目级许可",
+    "licenseFile": null,
+    "decision": "独立实现",
+    "focus": "统计与积分",
+    "reason": "按月分别统计成员申请、活动发布、有效报名和签到。家庭户数与参加人数分列。积分应有单独流水和冲销规则，暂缓商城。仅一个云函数的清单声明 ISC。",
+    "evidence": {
+      "公开功能": "README.md#L9-L26",
+      "局部 ISC": "cloudfunctions/mcloud/package.json#L10"
+    },
+    "group": "business"
+  },
+  {
+    "name": "paddy-helper",
+    "repo": "chonpszhou/paddy-helper",
+    "rev": "ba122752011b58e124d5d1b21474ea3ac298498d",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "借鉴流程",
+    "focus": "取消提醒与任务认领",
+    "reason": "上游通知新活动。这里单独提醒本场领队，站内提醒先保留，微信只在模板和授权满足时尝试。物料认领单独记录，不能替代岗位、签到或工时。",
+    "evidence": {
+      "活动与分享": "README.zh.md#L39-L68",
+      "通知与权限": "cloudfunctions/activity/index.js#L49-L128",
+      "通知时机": "cloudfunctions/activity/index.js#L189-L193",
+      "任务认领": "miniprogram/utils/store.js#L1225-L1252",
+      "海报": "miniprogram/pages/poster/poster.js#L409-L430"
+    },
+    "group": "business"
+  },
+  {
+    "name": "CheckIn",
+    "repo": "nh511/CheckIn",
+    "rev": "390c96e9b01aa8b23b8a83993ea7bbbceb66e1e5",
+    "license": "MIT",
+    "licenseFile": "LICENSE.md",
+    "decision": "借鉴流程",
+    "focus": "名单预检与补签",
+    "reason": "预检固定列和成员标识，拒绝重名误配与重复行。补签需要申请、复核和留痕，不能直接记工时。保留云函数，不引入定位或 Java 后端。许可证中的署名带方括号。",
+    "evidence": {
+      "功能范围": "README.md#L3-L22",
+      "导入": "server/src/main/java/com/checkin/service/NameListService.java#L18-L50",
+      "签到": "server/src/main/java/com/checkin/service/CheckInService.java#L24-L85",
+      "唯一约束": "server/src/main/resources/schema.sql#L50-L58"
+    },
+    "group": "business"
+  },
+  {
+    "name": "wechat-booking-miniprogram",
+    "repo": "h300579/wechat-booking-miniprogram",
+    "rev": "ca02566530d0985a16bda8a250c7591f2903a8d5",
+    "license": "许可冲突",
+    "licenseFile": "LICENSE",
+    "decision": "独立实现",
+    "focus": "并发占位与取消释放",
+    "reason": "根目录是 MIT，说明文档却称尚未指定许可。等待权利人澄清。沿用自身事务与请求编号，模拟 50 户争最后一个儿童名额，覆盖重试、取消和递补。",
+    "evidence": {
+      "预约行为": "README.md#L22-L26",
+      "许可矛盾": "README.md#L100-L102"
+    },
+    "group": "business"
+  },
+  {
+    "name": "WXAPP-REGISTER",
+    "repo": "TCloudBase/WXAPP-REGISTER",
+    "rev": "01db2c95ea2d53866a4d2494bfcec398bc5e2016",
+    "license": "未见项目级许可",
+    "licenseFile": null,
+    "decision": "独立实现",
+    "focus": "报名字段与审核",
+    "reason": "只采用公开描述的表单和审核目标。后续可以用版本化字段清单、服务端校验及按角色裁剪视图。单个云函数包的 ISC 声明不足以确认整仓授权。",
+    "evidence": {
+      "公开功能": "readme.md#L3-L12",
+      "局部 ISC": "cloudfunctions/quickstartFunctions/package.json#L10"
+    },
+    "group": "business"
+  },
+  {
+    "name": "Node CSV",
+    "repo": "adaltas/node-csv",
+    "rev": "6d2be8c92db32af397aaad0303c0b0f9ed803ed1",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "优先试用",
+    "focus": "名单导入预检",
+    "reason": "只试用 csv-parse 7.0.3 与 csv-stringify 6.9.0，无传递依赖。优先为管理员提供只读预检。现有 CSV 导出保留，额外处理空白开头的公式文本。",
+    "evidence": {
+      "子包说明": "README.md#L13-L31"
+    },
+    "group": "library"
+  },
+  {
+    "name": "ExcelJS",
+    "repo": "exceljs/exceljs",
+    "rev": "5bed18b45e824f409b08456b59b87430ded023ab",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "隔离试用",
+    "focus": "多工作表导出",
+    "reason": "4.4.0 已回读本场汇总、有效预约和全队已核定工时。默认安装有依赖告警。先用于受控环境导出，暂缓接收外部工作簿，不打进小程序。",
+    "evidence": {
+      "工作表": "README.md#L291-L307",
+      "读写缓冲区": "README.md#L2161-L2190"
+    },
+    "group": "library"
+  },
+  {
+    "name": "TDesign MiniProgram",
+    "repo": "Tencent/tdesign-miniprogram",
+    "rev": "be3e036837647f6d97338c217049bcc727a4a6e2",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "按需评估",
+    "focus": "日期时间选择器",
+    "reason": "1.18.1 的按钮与日期时间选择器合计 68 个静态文件，约 229 KiB，还引用远程图标字体。先验证复杂表单和离线适配，保留现有基础控件。",
+    "evidence": {
+      "组件说明": "README-zh_CN.md#L41-L65"
+    },
+    "group": "library"
+  },
+  {
+    "name": "wxml2canvas-2d",
+    "repo": "ChrisChan13/wxml2canvas-2d",
+    "rev": "99c432e9791d8a98ceff32aa4490ec8f30e2a0fb",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "按需评估",
+    "focus": "纪念卡图片",
+    "reason": "1.3.8 组件模板与样式可以编译。导出应使用前台画布，限制像素倍率并测试真机。只使用准许展示的字段，出错时仍能查看原卡片。",
+    "evidence": {
+      "绘制与导出": "README.md#L98-L130",
+      "设备限制": "README.md#L340-L345"
+    },
+    "group": "library"
+  },
+  {
+    "name": "miniprogram-simulate",
+    "repo": "wechat-miniprogram/miniprogram-simulate",
+    "rev": "3ac907bfc583f3aa6c657503c033a16431ffefc3",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "限开发环境",
+    "focus": "自定义组件测试",
+    "reason": "1.7.0 配合 jsdom 验证了缺岗提示的更新。上游依赖存在审计告警，实验使用了跨版本覆盖。待抽出正式自定义组件后再考虑加入默认测试。",
+    "evidence": {
+      "模拟方式": "README.md#L10-L14"
+    },
+    "group": "library"
+  },
+  {
+    "name": "微信官方小程序示例",
+    "repo": "wechat-miniprogram/miniprogram-demo",
+    "rev": "80d190027983e549c229c34558dce1fe959eda90",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "decision": "借鉴流程",
+    "focus": "用户授权与结果判断",
+    "reason": "借鉴用户点击后调用订阅接口的方式。按模板逐项判断，接口调用成功不能表示用户接受或消息送达。使用各团队自己的模板与 AppID。",
+    "evidence": {
+      "订阅示例": "miniprogram/packageAPI/pages/api/subscribe-message/subscribe-message.js#L10-L47"
+    },
+    "group": "library"
+  }
+]
