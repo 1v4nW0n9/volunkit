@@ -151,3 +151,419 @@ test('packaged web server serves isolated admin, guest and worker sessions and e
     await team.close()
   }
 })
+function jointProject() {
+  const ctx = { actor: '原项目岗', now: NOW }
+  let p = create(
+    {
+      id: 'collaboration_demo',
+      title: '河谷巡护',
+      name: '周二巡查',
+      team: '栖居社',
+      teamKey: 'vk',
+      color: '#115544',
+      plan: defaults('individual'),
+    },
+    ctx,
+  )
+  for (const [code, area] of [
+    ['甲', '东线'],
+    ['乙', '东线'],
+    ['丙', '西线'],
+  ]) {
+    p = change(
+      p,
+      {
+        type: 'add',
+        batchId: 1,
+        kind: 'demands',
+        source: 'paper',
+        values: { code, reference: '巡护点' + code, area },
+      },
+      ctx,
+    )
+  }
+  return p
+}
+async function shot(page, name) {
+  if (process.env.VOLUNKIT_SHOTS_DIR)
+    await page.screenshot({
+      path: path.join(process.env.VOLUNKIT_SHOTS_DIR, name + '.png'),
+      animations: 'disabled',
+      fullPage: true,
+    })
+}
+async function signIn(p, team, key = team.key) {
+  await p.goto(team.url)
+  await p.locator('[name=key]').fill(key)
+  await p.locator('#login button').click()
+  await expect(p.locator('#login')).toBeHidden()
+}
+async function openFile(p, file, button = 'open', confirm = true) {
+  await click(p, button)
+  await field(p, 'project').setInputFiles({
+    name: 'project.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(file)),
+  })
+  await submit(p)
+  if (!confirm) return
+  if (file.sha256) await field(p, 'verified').check()
+  await submit(p)
+  await expect(p.locator('dialog')).toBeHidden()
+}
+async function takeDownload(p) {
+  const wait = p.waitForEvent('download', { timeout: 5000 })
+  await submit(p)
+  return JSON.parse(fs.readFileSync(await (await wait).path(), 'utf8'))
+}
+async function move(p, to) {
+  await click(p, 'transfer')
+  await field(p, 'to').selectOption(to)
+  await field(p, 'ready').check()
+  const file = await takeDownload(p)
+  await expect(p.locator('dialog')).toContainText(file.sha256)
+  await click(p, 'dismiss')
+  await expect(p.locator('main h1')).toContainText('暂停写入')
+  return file
+}
+test('personal invitation, dual sign-in, background updates, safe forms and permission withdrawal on both devices', async ({
+  browser,
+  page: p,
+}) => {
+  test.setTimeout(50000)
+  const team = await service()
+  const phone = await browser.newPage({ viewport: { width: 375, height: 820 } })
+  const laptop = await browser.newPage()
+  const errors = []
+  for (const page of [p, phone, laptop]) page.on('pageerror', (e) => errors.push(e.message))
+  try {
+    await signIn(p, team)
+    await openFile(p, jointProject())
+    await click(p, 'links')
+    await field(p, 'area').selectOption('东线')
+    await field(p, 'actor').fill('巡护员甲')
+    await field(p, 'method').selectOption('member')
+    await shot(p, 'invite')
+    await submit(p)
+    const invitation = await p.getByLabel('一次性邀请', { exact: true }).inputValue()
+    expect(invitation).toContain('#join=')
+    await click(p, 'dismiss')
+    await phone.goto(invitation)
+    await expect(phone.locator('main')).toContainText('巡护员甲')
+    expect(phone.url()).toBe(team.url + '/')
+    await expect(phone.locator('body')).not.toContainText('巡护点甲')
+    await click(phone, 'activate')
+    const key = await phone.getByLabel('个人登录码', { exact: true }).inputValue()
+    await click(phone, 'dismiss')
+    await laptop.goto(invitation)
+    await expect(laptop.locator('#login')).toBeVisible()
+    await signIn(laptop, team, key)
+    await click(phone, 'claim')
+    await expect(laptop.locator('main')).toContainText('巡护点', { timeout: 9500 })
+    await expect(laptop.locator('main')).not.toContainText('巡护点丙')
+    await click(phone, 'progress')
+    await field(phone, 'note').fill('填写中，请保留')
+    await click(laptop, 'claim')
+    await expect(phone.locator('[data-sync]')).toContainText('保留当前输入', { timeout: 9500 })
+    await expect(field(phone, 'note')).toHaveValue('填写中，请保留')
+    await field(phone, 'stage').selectOption('done')
+    await submit(phone)
+    await expect(phone.locator('main')).toContainText('已确认')
+    await shot(phone, 'member-phone')
+    await expect(p.locator('.metrics')).toContainText('1 / 3', { timeout: 9500 })
+    await click(p, 'links')
+    await expect(p.locator('dialog')).toContainText('2 个会话')
+    await click(p, 'revise')
+    await field(p, 'role').selectOption('observer')
+    await submit(p)
+    await expect(phone.locator('#login')).toBeVisible({ timeout: 9500 })
+    await expect(laptop.locator('#login')).toBeVisible({ timeout: 9500 })
+    await signIn(phone, team, key)
+    await expect(phone.locator('main')).toContainText('完成 1 / 3')
+    await expect(phone.locator('body')).not.toContainText('巡护点')
+    await shot(phone, 'observer-phone')
+    await click(p, 'security')
+    await expect(p.locator('dialog')).toContainText('调整权限')
+    await expect(p.locator('dialog')).not.toContainText(key)
+    expect(errors).toEqual([])
+  } finally {
+    await phone.close()
+    await laptop.close()
+    await team.close()
+  }
+})
+test('packaged web → browser offline → same web preserves the chain through save and reopen, detects damage and rolls back', async ({
+  browser,
+  page: p,
+}) => {
+  test.setTimeout(45000)
+  const team = await service()
+  const local = await browser.newPage({ viewport: { width: 375, height: 820 } })
+  const errors = []
+  for (const page of [p, local]) page.on('pageerror', (e) => errors.push(e.message))
+  const url = 'http://127.0.0.1:4173/VolunKit.html'
+  await local.route('**/*', (route) => {
+    if (route.request().url() === url)
+      return route.fulfill({
+        path: path.join(process.env.VOLUNKIT_UI_BUILD, 'VolunKit.html'),
+        contentType: 'text/html; charset=utf-8',
+      })
+    errors.push('offline network request')
+    return route.abort()
+  })
+  try {
+    await signIn(p, team)
+    const original = jointProject()
+    await openFile(p, original)
+    const worker = await invite(p, 'worker', '早班', '东线')
+    const packet = await move(p, 'offline')
+    await shot(p, 'paused')
+    expect(packet.history).toHaveLength(1)
+    expect(JSON.stringify(packet)).not.toContain(worker.split('=')[1])
+    await local.goto(url)
+    const damaged = structuredClone(packet)
+    damaged.project.title = '发生变化'
+    await openFile(local, damaged, 'open', false)
+    await expect(local.locator('dialog .error')).toContainText('文件校验失败')
+    await click(local, 'dismiss')
+    await openFile(local, packet)
+    await local.locator('[name=nav]').selectOption('tasks')
+    await click(local, 'progress')
+    await field(local, 'stage').selectOption('done')
+    await submit(local)
+    await click(local, 'save')
+    const backup = await takeDownload(local)
+    await local.reload()
+    await openFile(local, backup)
+    const returned = await move(local, 'web')
+    expect(returned.history.map((h) => h.from)).toEqual(['web', 'offline', 'offline'])
+    expect(returned.project.id).toBe(original.id)
+    await shot(local, 'transfer-phone')
+    expect(await local.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+    await openFile(p, returned, 'returnFile', false)
+    await expect(p.locator('dialog')).toContainText('0 → 1')
+    await shot(p, 'compare')
+    await field(p, 'verified').check()
+    await submit(p)
+    await expect(p.locator('.metrics')).toContainText('1 / 3')
+    await click(p, 'undoTransfer')
+    await field(p, 'ready').check()
+    await submit(p)
+    await expect(p.locator('main h1')).toContainText('暂停写入')
+    await openFile(p, returned, 'returnFile')
+    await click(p, 'links')
+    await expect(p.locator('dialog')).toContainText('当前没有有效的协作入口')
+    expect(errors).toEqual([])
+  } finally {
+    await local.close()
+    await team.close()
+  }
+})
+test('a change of shift surfaces unfinished work and hands it to a live member without disclosing other groups', async ({
+  browser,
+  page: p,
+}) => {
+  const team = await service()
+  const early = await browser.newPage()
+  const late = await browser.newPage({ viewport: { width: 375, height: 820 } })
+  try {
+    await signIn(p, team)
+    await openFile(p, jointProject())
+    const lateURL = await invite(p, 'worker', '晚班', '东线')
+    await early.goto(await invite(p, 'worker', '早班', '东线'))
+    await click(early, 'claim')
+    await click(early, 'progress')
+    await field(early, 'stage').selectOption('issue')
+    await field(early, 'note').fill('路口待核对')
+    await submit(early)
+    await expect(early.locator('main')).toContainText('路口待核对')
+    await click(p, 'refresh')
+    await p.locator('[data-action=go][data-value=team]').click()
+    await p.getByRole('row').filter({ hasText: '早班' }).locator('[data-action=revoke]').click()
+    await submit(p)
+    await expect(p.locator('.warning')).toContainText('1 条未完成任务')
+    await shot(p, 'handover')
+    await p.getByRole('row').filter({ hasText: '早班' }).locator('[data-action=handover]').click()
+    await field(p, 'owner').selectOption('晚班')
+    await submit(p)
+    await expect(p.locator('.warning')).toBeHidden()
+    await late.goto(lateURL)
+    await expect(late.locator('main')).toContainText('路口待核对')
+    await expect(late.locator('body')).not.toContainText('巡护点丙')
+    await expect(early.locator('#login')).toBeVisible({ timeout: 9500 })
+  } finally {
+    await early.close()
+    await late.close()
+    await team.close()
+  }
+})
+test('lost registration receipts reuse the same request on automatic and manual retries', async ({
+  browser,
+  page: p,
+}) => {
+  const team = await service()
+  const guest = await browser.newPage()
+  const ids = []
+  const results = []
+  try {
+    await signIn(p, team)
+    const project = jointProject()
+    await openFile(p, project)
+    const link = await invite(p, 'intake', '自主填报')
+    await guest.route('**/api', async (route) => {
+      const body = route.request().postDataJSON()
+      if (body.op !== 'apply') return route.continue()
+      ids.push(body.requestId)
+      if (ids.length > 2) return route.continue()
+      const response = await route.fetch()
+      results.push((await response.json()).result)
+      await response.dispose()
+      return route.abort('failed')
+    })
+    await guest.goto(link)
+    const form = guest.locator('#submit')
+    await form.locator('[name=reference]').fill('新巡护点')
+    await form.locator('[name=area]').fill('东线')
+    await form.locator('[type=checkbox]').check()
+    await form.locator('button').click()
+    await expect(guest.locator('#notice')).toContainText('未收到回执')
+    expect(results[1]).toEqual({ ...results[0], replayed: true })
+    await form.locator('button').click()
+    await expect(guest.locator('main')).toContainText(results[0].code)
+    expect(ids).toEqual([ids[0], ids[0], ids[0]])
+    await click(p, 'refresh')
+    await click(p, 'save')
+    const after = await takeDownload(p)
+    expect(after.revision).toBe(project.revision + 1)
+    expect(after.batches[0].demands.filter((r) => r.values.reference === '新巡护点')).toHaveLength(1)
+  } finally {
+    await guest.close()
+    await team.close()
+  }
+})
+test('logout ignores a delayed successful response from the previous identity', async ({
+  browser,
+  page: p,
+}) => {
+  const team = await service()
+  const worker = await browser.newPage()
+  let release
+  const pause = new Promise((resolve) => {
+    release = resolve
+  })
+  try {
+    await signIn(p, team)
+    await openFile(p, jointProject())
+    await worker.goto(await invite(p, 'worker', '早班', '东线'))
+    await click(worker, 'claim')
+    await expect(worker.locator('main')).toContainText('巡护点甲')
+    let captured
+    const ready = new Promise((resolve) => {
+      captured = resolve
+    })
+    await worker.route('**/api', async (route) => {
+      if (route.request().postDataJSON().op !== 'view') return route.continue()
+      const response = await route.fetch()
+      captured()
+      await pause
+      await route.fulfill({ response })
+    })
+    await click(worker, 'refresh')
+    await ready
+    await click(worker, 'logout')
+    await expect(worker.locator('#login')).toBeVisible()
+    release()
+    await expect(worker.locator('#notice')).toContainText('已忽略旧请求')
+    await expect(worker.locator('#login')).toBeVisible()
+    await expect(worker.locator('body')).not.toContainText('巡护点甲')
+  } finally {
+    release()
+    await worker.close()
+    await team.close()
+  }
+})
+test('two invited people on batch 2 can check in and review minutes without the other batch or each other’s privileges', async ({
+  browser,
+  page: p,
+}) => {
+  const team = await service()
+  const planner = await browser.newPage({ viewport: { width: 390, height: 840 } })
+  const reviewer = await browser.newPage({ viewport: { width: 375, height: 810 } })
+  const errors = []
+  for (const page of [p, planner, reviewer]) page.on('pageerror', (e) => errors.push(e.message))
+  const join = async (page, role, actor) => {
+    await click(p, 'links')
+    await field(p, 'role').selectOption(role)
+    await expect(field(p, 'method')).toHaveValue('member')
+    await field(p, 'actor').fill(actor)
+    await submit(p)
+    const link = await p.getByLabel('一次性邀请', { exact: true }).inputValue()
+    await click(p, 'dismiss')
+    await page.goto(link)
+    await expect(page.locator('main')).toContainText('批次 2')
+    await click(page, 'activate')
+    await expect(page.getByLabel('个人登录码', { exact: true })).toBeVisible()
+    await click(page, 'dismiss')
+    await expect(page.locator('body')).toContainText('自然课堂')
+    await expect(page.locator('body')).not.toContainText('周二巡查')
+    await expect(btn(page, 'save')).toHaveCount(0)
+    await expect(page.locator('select[name=batch]')).toHaveCount(0)
+  }
+  try {
+    let project = jointProject()
+    const ctx = { now: NOW, actor: '原项目岗' }
+    for (const entry of [
+      { type: 'batch', name: '自然课堂', plan: defaults('family') },
+      {
+        type: 'add',
+        kind: 'volunteers',
+        source: 'paper',
+        values: { code: 'M002', name: '河谷队员', skills: '基础培训' },
+      },
+      {
+        type: 'addShift',
+        shift: {
+          role: '讲解',
+          area: '河谷',
+          requires: '基础培训',
+          start: '2027-04-06 09:00',
+          minutes: 120,
+          minimum: 1,
+          maximum: 1,
+        },
+      },
+    ])
+      project = change(project, { batchId: 2, ...entry }, ctx)
+    await signIn(p, team)
+    await openFile(p, project)
+    await p.locator('[name=batch]').selectOption('2')
+    await join(planner, 'planner', '现场老师')
+    await join(reviewer, 'reviewer', '核定岗')
+    await expect(reviewer.locator('body')).not.toContainText('河谷队员')
+    await click(planner, 'staff')
+    await submit(planner)
+    await click(planner, 'checkin')
+    await submit(planner)
+    await expect(planner.locator('main')).toContainText('已签到')
+    await expect(btn(planner, 'approve')).toHaveCount(0)
+    await click(reviewer, 'refresh')
+    await expect(reviewer.locator('body')).not.toContainText('基础培训')
+    await click(reviewer, 'review')
+    await field(reviewer, 'minutes').fill('105')
+    await submit(reviewer)
+    await expect(reviewer.locator('main')).toContainText('105 分钟')
+    await click(planner, 'refresh')
+    await expect(planner.locator('main')).not.toContainText('105 分钟')
+    await click(p, 'refresh')
+    await click(p, 'save')
+    const report = restore(await takeDownload(p))
+    expect(report.batches[0]).toEqual(project.batches[0])
+    expect(report.batches[1].shifts[0].slots[0]).toMatchObject({ minutes: 105, by: '核定岗' })
+    expect(report.audit.slice(-2).map((row) => row.by)).toEqual(['现场老师', '核定岗'])
+    expect(errors).toEqual([])
+  } finally {
+    await planner.close()
+    await reviewer.close()
+    await team.close()
+  }
+})

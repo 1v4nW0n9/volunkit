@@ -6,9 +6,11 @@ const { board, menu, filtered } = require('./kit/board')
 const { showBrand, createForm, settings, editForm, shiftForm, progressForm } = require('./kit/editor')
 const { importForm, exportForm, print } = require('./kit/files')
 const online = require('./kit/online')
+const { handover } = require('./kit/team')
 const { ensure, RuleError } = require('../core/validate')
 const { label } = require('../core/service')
-const { MAX_BYTES } = require('../core/work/plan')
+const { LIMIT, FORMAT: TRANSFER } = require('../core/work/transfer')
+const migration = require('./kit/transfer')
 const { create, change, batchOf } = require('../core/work/project')
 const { inspect } = require('../core/work/inspect')
 const { restore, migrate, LEGACY } = require('../core/work/portable')
@@ -54,8 +56,9 @@ const teamKey = () =>
       : site.team.key
 
 function render(top = false) {
-  if (!ui.project && site.online) app.innerHTML = String(online.gate(ui))
+  if (!ui.project && (site.online || ui.exercise)) app.innerHTML = String(online.gate(ui))
   else if (ui.home || !ui.project) app.innerHTML = String(home(ui))
+  else if (ui.travel?.pending) app.innerHTML = String(migration.paused(ui))
   else app.innerHTML = String(board(ui, current()))
   if (top) window.scrollTo(0, 0)
 }
@@ -75,14 +78,15 @@ function navigate(target) {
     sheet: tab === 'shifts' ? 'schedule' : tab === 'hours' ? 'summary' : '',
   })
 }
-function openProject(p, tab = 'overview', batchId = 1, dirty = false) {
+function openProject(p, tab = 'overview', batchId = 1, dirty = false, travel = null) {
+  if (!site.online) ui.travel = travel
   Object.assign(ui, { home: false, project: p, batchId, dirty })
   navigate(menu(current().plan).some(([t]) => t === tab) ? tab : 'overview')
   dialog.close()
   render(true)
 }
 function clear() {
-  online.login('')
+  login('')
   Object.assign(ui, {
     project: null,
     remote: null,
@@ -91,36 +95,38 @@ function clear() {
     sent: null,
     links: [],
     batchId: 1,
+    travel: null,
+    cursor: 0,
   })
+  navigate('overview')
+  document.getElementById('printing')?.replaceChildren()
   dialog.close()
   dialog.innerHTML = ''
   render(true)
 }
-async function request(body) {
-  try {
-    const reply = await online.request(body)
-    const v = reply.view
-    Object.assign(ui, {
-      role: v.role,
-      actor: v.actor,
-      project: v.project ?? null,
-      links: v.links ?? [],
-      remote: v,
-      home: false,
-    })
-    return reply.result
-  } catch (error) {
-    if (error.code === 'AUTH') clear()
-    throw error
+function adopt(reply) {
+  const v = reply.view
+  Object.assign(ui, {
+    role: v.role,
+    actor: v.actor,
+    project: v.project ?? null,
+    links: v.links ?? [],
+    remote: v,
+    home: false,
+    cursor: reply.cursor,
+    travel: v.travel ?? null,
+  })
+  if (ui.project) {
+    if (!ui.project.batches.some((b) => b.id === ui.batchId)) ui.batchId = ui.project.batches[0].id
+    const available = menu(current().plan, ui.role)
+    if (!available.some(([id]) => id === ui.tab)) navigate(available[0][0])
   }
 }
-async function refresh() {
-  await request({ op: 'view' })
-  if (ui.project && !ui.project.batches.some((b) => b.id === ui.batchId)) ui.batchId = 1
-  if (ui.project && !menu(current().plan).some(([k]) => k === ui.tab)) navigate('overview')
-  dialog.close()
-  render()
-}
+const { request, refresh, login, logout, start } = require('./kit/session').connect(ui, {
+  adopt,
+  clear,
+  render,
+})
 function confirm(title, description, submit, handler) {
   form(title, html`<div class="stack">${description}</div>`, submit, handler)
 }
@@ -128,8 +134,10 @@ function preview(cmd) {
   return batchOf(change(ui.project, { batchId: ui.batchId, ...cmd }, ctx()), ui.batchId)
 }
 async function mutate(cmd) {
+  ensure(!ui.travel?.pending, 'FROZEN', '项目已暂停写入')
   const op = ui.project ? { ...cmd, batchId: ui.batchId } : cmd
-  if (site.online) {
+  if (ui.exercise) exercise.write(op)
+  else if (site.online) {
     const revision = ui.project?.revision ?? ui.remote.revision
     const response = await request({ op: 'apply', revision, requestId: id(), data: op })
     if (cmd.type === 'submit') ui.sent = response
@@ -147,7 +155,8 @@ async function mutate(cmd) {
     ui.batchId = ui.project.batches.length
     navigate('overview')
   }
-  if (!menu(current().plan).some(([k]) => k === ui.tab)) navigate('overview')
+  const available = menu(current().plan, ui.role)
+  if (!available.some(([k]) => k === ui.tab)) navigate(available[0][0])
   if (['add', 'import'].includes(cmd.type)) {
     const kind = cmd.kind
     navigate({ demands: 'demands', volunteers: 'shifts', hours: 'hours' }[kind])
@@ -163,16 +172,26 @@ async function mutate(cmd) {
 }
 
 function save() {
+  ensure(ui.role === 'admin', 'ACCESS', '只有管理员可以保存项目')
   const p = ui.project
   confirm(
     '保存项目文件',
     html`<b>${p.title} · 第 ${p.revision} 版</b><p>包含 ${p.batches.length} 个批次的完整明细、排班、进度及历史。文件未加密，请存入受控目录，勿在群内发送。</p>
-    ${p.sample && html`<div class="warning">这是虚构样例，不能作为正式项目迁入线上。</div>`}`,
+    ${
+      p.sample
+        ? html`<div class="warning">这是虚构样例，不能作为正式项目迁入线上。</div>`
+        : site.online
+          ? html`<div class="note">这是独立备份。切换工作端并保留回迁路径，请使用「迁移项目」。</div>`
+          : ui.travel?.trail?.length
+            ? html`<div class="note">本次保存将保留离线交接路径。切换到网页或微信时请使用「迁移项目」。</div>`
+            : ''
+    }`,
     '下载交接文件',
-    () => {
+    async () => {
+      const file = !site.online && ui.travel?.trail?.length ? await migration.backup(ui) : p
       download(
         'VolunKit-' + (p.sample ? '样例' : '项目') + '-v' + p.revision + '-' + Date.now() + '.json',
-        JSON.stringify(p),
+        JSON.stringify(file),
       )
       ui.dirty = false
       dialog.close()
@@ -181,12 +200,12 @@ function save() {
     },
   )
 }
-async function install(p, tab, dirty) {
+async function install(p, tab, dirty, raw = p, travel = null) {
   if (site.online) {
-    await request({ op: 'install', data: p })
+    await request({ op: 'install', data: raw })
     p = ui.project
   }
-  openProject(p, tab, 1, dirty && !site.online)
+  openProject(p, tab, 1, dirty && !site.online, travel)
 }
 function replace(action) {
   if (!ui.project || site.online || (!ui.dirty && ui.project.sample)) return action()
@@ -206,11 +225,11 @@ function fileOpen() {
     '打开项目交接文件',
     html`<div class="stack">
     <label class="field">选择 JSON 文件<input type="file" name="project" accept=".json" required></label>
-    <p class="small">支持 VolunKit 项目和旧版试算台交接。只打开可信文件，来源与历史须人工核对。Excel 名单请从项目内导入。</p>
+    <p class="small">支持带校验的迁移文件、项目备份和旧版试算台交接。请仅打开可信文件，Excel 名单从项目内导入。</p>
   </div>`,
     '检查文件',
     async (data, target) => {
-      ensure(data.project.size <= MAX_BYTES, 'SIZE', '交接文件不能超过 16 MB')
+      ensure(data.project.size <= LIMIT, 'SIZE', '交接文件过大，项目内容不能超过 16 MB')
       let raw
       try {
         raw = JSON.parse(await data.project.text())
@@ -218,33 +237,54 @@ function fileOpen() {
         throw new RuleError('JSON', '无法读取项目文件，请检查 JSON 内容')
       }
       const old = raw?.format === LEGACY
-      const p = old
-        ? migrate(
-            raw,
-            { teamKey: teamKey(), team: site.team.brand.team, color: site.team.theme.primary, id: id() },
-            ctx(),
-          )
-        : restore(raw)
+      const moving = raw?.format === TRANSFER
+      const returning = !!ui.travel?.pending
+      ensure(!returning || moving, 'BRANCH', '请使用由接收端迁回的文件，普通备份无法接回')
+      const next = moving ? await migration.examine(raw, ui, request) : null
+      const p = next
+        ? next.project
+        : old
+          ? migrate(
+              raw,
+              {
+                teamKey: teamKey(),
+                team: site.team.brand.team,
+                color: site.team.theme.primary,
+                id: id(),
+              },
+              ctx(),
+            )
+          : restore(raw)
+      if (site.online && !moving) await request({ op: 'preflight', data: p })
       if (!dialog.open || !target.isConnected) return
-      confirm(
+      form(
         '核对项目再继续',
-        html`<div><h3>${p.title}</h3><p>${p.team} · ${p.teamKey} · 第 ${p.revision} 版</p></div>
-      ${grid(
-        ['批次', '有效', '待核对', '已完成'],
-        p.batches.map((b) => {
-          const r = inspect(b)
-          return [b.name, r.ready.length, r.issues.length, r.done]
-        }),
-      )}
+        html`<div class="stack">
+      ${migration.report(p, returning ? ui.project : null)}
+      ${moving && migration.details(raw)}
+      ${next?.paused && html`<div class="warning">这是从离线端迁出的文件。仅能在本页恢复暂停状态，用于接回后续更新。</div>`}
       ${old && html`<div class="note">旧版数据已转换。打开后请重新保存为项目文件。</div>`}
-      ${site.online && html`<div class="warning">请确认已停止原端写入并另存备份。本实例不能直接覆盖已有项目。</div>`}`,
-        site.online ? '迁入团队服务' : '打开项目',
-        () => install(p, 'overview', old),
+      ${site.online && html`<div class="warning">请确认原端已停止写入并另存备份，接收后请重新分配权限。</div>`}
+      ${moving && check('verified', '已核实交接来源、项目编号和各批次数据')}
+      </div>`,
+        returning
+          ? '接回项目'
+          : next?.paused
+            ? '恢复暂停状态'
+            : site.online
+              ? '迁入团队服务'
+              : '打开项目',
+        (f) => {
+          ensure(!moving || f.verified, 'CHECK', '请先核实交接信息')
+          return install(p, 'overview', old, moving ? raw : p, next?.travel)
+        },
+        true,
       )
     },
   )
 }
 function showLinks() {
+  render()
   online.links(ui, current(), (data) => request({ op: 'issue', data }))
 }
 function taskProgress(key) {
@@ -318,8 +358,13 @@ function staffing(action, value) {
   )
 }
 
+const exercise = require('./kit/rehearsal').rehearsal(ui, adopt, navigate, render, id)
 const actions = {
+  ...migration.transferActions(ui, request, render, fileOpen),
+  rehearse: exercise.choose,
+  endRole: exercise.leave,
   home: () => {
+    if (ui.exercise) exercise.leave()
     if (site.online) return ui.role ? refresh() : render()
     ui.home = true
     render(true)
@@ -465,19 +510,74 @@ const actions = {
     )
   },
   copy: (key) => clipboard(announcement(ui.project, current(), key)),
-  links: showLinks,
-  revoke: (key) =>
-    confirm(
-      '撤销入口',
-      html`<p>持有旧链接的用户将无法继续使用该入口。历史记录保留。</p>`,
-      '撤销',
-      async () => {
-        await request({ op: 'revoke', data: { id: +key } })
+  handover: (key) => handover(ui, current(), key, mutate),
+  links: async () => {
+    await request({ op: 'view' })
+    showLinks()
+  },
+  security: () => online.security(ui),
+  activate: async () => {
+    const result = await request({ op: 'activate' })
+    render()
+    online.showKey(result.secret)
+  },
+  revise: (key) =>
+    online.revise(
+      ui,
+      current(),
+      ui.links.find((g) => g.id === +key),
+      async (data) => {
+        await request({ op: 'revise', data })
         showLinks()
       },
     ),
-  refresh,
-  logout: clear,
+  resetMember: (key) => {
+    const member = ui.links.find((g) => g.id === +key)
+    confirm(
+      '重发一次性邀请',
+      html`<p>${member.actor} 的登录码和所有旧会话会立即失效。新邀请最长有效 24 小时，成员原到期时间保留。</p>`,
+      '重发邀请',
+      async () => {
+        const result = await request({ op: 'reset', data: { id: +key } })
+        online.showInvitation(result.secret, member, true)
+      },
+    )
+  },
+  review: (key) => {
+    const { rows, batchId } = ui.remote
+    const row = rows.find((r) => r.shiftId + '/' + r.person === key)
+    return form(
+      '核定 ' + row.name + ' 的工时',
+      html`<div class="stack">
+    <p>${row.start} · ${row.role} · 核定人 ${ui.actor}</p>
+    ${number('minutes', '实际服务分钟', row.maximum, 1, row.maximum)}
+    <small>如需更正已核定的记录，请联系项目管理员。</small></div>`,
+      '确认核定',
+      (f) =>
+        mutate({
+          type: 'approve',
+          batchId,
+          shiftId: row.shiftId,
+          person: row.person,
+          minutes: +f.minutes,
+        }),
+    )
+  },
+  revoke: (key) =>
+    confirm(
+      '撤销入口',
+      html`<p>${ui.links.find((g) => g.id === +key)?.actor} 的原入口和已登录会话将失效。历史记录和任务分工保留，可从「成员与交班」移交未完成任务。</p>`,
+      '撤销',
+      async () => {
+        await request({ op: 'revoke', data: { id: +key } })
+        if (ui.tab === 'team') {
+          dialog.close()
+          render()
+        } else showLinks()
+      },
+    ),
+  refresh: () => refresh(),
+  logout,
   claim: (key) => mutate({ type: 'claim', id: +key }),
 }
 for (const action of ['staff', 'checkin', 'unassign', 'approve', 'correctAttendance'])
@@ -523,8 +623,8 @@ app.addEventListener('submit', async (e) => {
       render()
     }
     if (target.id === 'login') {
-      online.login(data.key.trim())
-      await refresh()
+      login(data.key.trim())
+      await refresh('signin')
     }
     if (target.id === 'submit') await mutate({ type: 'submit', values: data })
   } catch (error) {
@@ -548,10 +648,4 @@ dialog.addEventListener('close', () => {
 })
 if (!site.online && site.starter) openProject(create({ ...site.starter, id: id() }, ctx()))
 else render()
-if (site.online) {
-  const key = online.fragment()
-  if (key) {
-    online.login(key)
-    refresh().catch(failure)
-  }
-}
+if (site.online) start().catch(failure)

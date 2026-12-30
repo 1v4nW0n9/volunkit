@@ -78,7 +78,7 @@
         <block wx:if="{{view.me.admin}}">
           <button class="soft space" bindtap="members">成员与资质管理 · {{view.applications}} 待审</button>
           <button class="soft gap" bindtap="report">导出已核定记录</button>
-          <view class="sub gap" wx:if="{{view.storage}}">试点存储已用 {{view.storage.usedKiB}} / {{view.storage.limitKiB}} KiB</view>
+          <view class="sub gap" wx:if="{{view.storage}}">主文档 {{view.storage.usedKiB}} / {{view.storage.limitKiB}} KiB · 协作项目 {{view.storage.projectKiB}} / {{view.storage.projectLimitKiB}} KiB</view>
           <view class="warning" wx:if="{{view.storage.warning}}">已超过试点容量的 70%，请尽快备份并迁移。达到上限后将无法写入。</view>
         </block>
       </view>

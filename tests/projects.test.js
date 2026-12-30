@@ -310,7 +310,13 @@ test('offline → web → WeChat → offline retains project identity, protects 
     'DEPLOYMENT',
   )
   send('admin', 'workspaceInstall', { project: copy(web) })
-  send('admin', 'workspaceGrant', { userId: 'publisher', area: '一组', actor: '登记岗', batchId: 1 })
+  send('admin', 'workspaceGrant', {
+    userId: 'publisher',
+    area: '一组',
+    bind: true,
+    actor: '登记岗',
+    batchId: 1,
+  })
   assert.equal(send('publisher', 'workspaceView').workspace.rows[0].stage, 'done')
   throws(
     () =>
@@ -320,8 +326,9 @@ test('offline → web → WeChat → offline retains project identity, protects 
   throws(() => send('admin', 'workspaceInstall', { project: web }), 'EXISTS')
   throws(() => send('member', 'workspaceView'), 'FORBIDDEN')
   send('admin', 'workspaceGrant', { userId: 'member', batchId: 1, area: '二组' })
+  const epoch = send('member', 'workspaceView').workspace.epoch
   const act = (id, revision, key) =>
-    send('member', 'workspaceAct', { revision, operation: { type: 'claim', id } }, key)
+    send('member', 'workspaceAct', { epoch, revision, operation: { type: 'claim', id } }, key)
   throws(() => act(1, web.revision), 'ACCESS')
   const reply = act(2, web.revision, 'unique_key')
   assert.deepEqual(
@@ -331,6 +338,7 @@ test('offline → web → WeChat → offline retains project identity, protects 
   assert.equal(act(2, web.revision, 'unique_key').replayed, true)
   throws(() => act(2, web.revision), 'STALE')
   send('member', 'workspaceAct', {
+    epoch,
     revision: reply.workspace.revision,
     operation: { type: 'progress', id: 2, stage: 'done' },
   })

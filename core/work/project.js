@@ -183,9 +183,12 @@ function allocate(batch, ctx) {
 
 function work(batch, cmd, revision, ctx) {
   const report = inspect(batch)
-  const area = cmd.type === 'assignArea'
+  const handover = cmd.type === 'handover'
+  const area = cmd.type === 'assignArea' || handover
   const targets = report.ready.filter((r) =>
-    area ? r.area === cmd.area && r.task.stage !== 'done' : r.id === cmd.id,
+    area
+      ? r.area === cmd.area && r.task.stage !== 'done' && (!handover || r.task.owner === cmd.from)
+      : r.id === cmd.id,
   )
   ensure(targets.length, 'TASK', '请先核对记录并确保有可用任务')
   let message
@@ -202,6 +205,7 @@ function work(batch, cmd, revision, ctx) {
       task.owner =
         cmd.type === 'claim' ? label(ctx.actor, '负责人') : label(cmd.owner, '负责人代号', 48, true)
       message =
+        (handover ? '交班 · ' + (cmd.from || '待认领') + ' · ' : '') +
         (area ? item.area + ' 共 ' + targets.length + ' 条任务' : '需求 ' + item.id) +
         (task.owner ? ' 分配给 ' + task.owner : ' 解除指派')
     }
@@ -230,8 +234,10 @@ function change(project, cmd, ctx) {
     next.batches.push(batch)
     message = '新增批次 ' + batch.id
   } else {
-    batch = copy(batchOf(project, cmd.batchId))
-    next.batches[batch.id - 1] = batch
+    const previous = batchOf(project, cmd.batchId)
+    batch = copy(previous)
+    // Local previews of scoped views may contain just batch 2 or 3.
+    next.batches[next.batches.indexOf(previous)] = batch
     if (cmd.type === 'configure') {
       const plan = policy(cmd.plan)
       ensure(plan.form === batch.plan.form && !batch.order, 'POLICY', '登记方式变更或分配后请另开批次')
@@ -260,9 +266,13 @@ function change(project, cmd, ctx) {
         ? intake(batch, kind, cmd, revision, ctx)
         : edit(batch, kind, cmd, revision)
     } else if (cmd.type === 'allocate') message = allocate(batch, ctx)
-    else if (['assignArea', 'assign', 'claim', 'progress'].includes(cmd.type))
+    else if (['assignArea', 'assign', 'claim', 'progress', 'handover'].includes(cmd.type))
       message = work(batch, cmd, revision, ctx)
     else message = schedule(batch, cmd, ctx)
+    if (cmd.type === 'configure' || cmd.type === 'allocate') {
+      // Reallocation or a change to the terms invalidates all older task views.
+      for (const row of batch.demands) row.version = revision
+    }
     protect(batch)
   }
   next.audit = [...project.audit, note(batch.id, ctx, message)]

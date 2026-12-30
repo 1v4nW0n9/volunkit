@@ -1,48 +1,19 @@
 const { html, button, modal, dialog } = require('../base')
 const { header } = require('./home')
 const { intakeFields } = require('./editor')
-const { select, number, field, form, pill, block, grid } = require('./parts')
-const { localTime, RuleError } = require('../../core/validate')
+const { select, number, field, form, pill, block, grid, check, page } = require('./parts')
+const { localTime } = require('../../core/validate')
 const { strategies } = require('../../core/work/plan')
-
-let credential = ''
-function login(key) {
-  credential = key
-}
-function fragment() {
-  const value = new URLSearchParams(location.hash.slice(1)).get('access')
-  if (value) history.replaceState(null, '', '/')
-  return value
-}
-async function request(body) {
-  const payload = JSON.stringify(body)
-  for (let i = 0; i < 2; ++i) {
-    try {
-      const response = await fetch('/api', {
-        method: 'POST',
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential },
-        body: payload,
-      })
-      const reply = await response.json()
-      if (!reply.ok) throw new RuleError(reply.code, reply.message)
-      return reply
-    } catch (error) {
-      if (error instanceof RuleError) throw error
-      if (i || body.op !== 'apply') throw new RuleError('NETWORK', '连接暂时中断，请刷新并核对操作结果')
-    }
-  }
-}
+const { roles, permissions, summary } = require('../../core/work/access')
+const { controls } = require('./rehearsal')
 
 function gate(ui) {
   if (!ui.role)
     return html`${header(pill('独立团队服务'))}<main class="frame narrow stack">
     <h1>进入团队工作台</h1>
-    <p>已有协作链接请直接打开。管理员可在启动服务的电脑上查看私有目录中的 admin.txt。</p>
-    <form class="stack panel box" id="login"><label class="field">本机管理员凭据<input name="key" type="password" maxlength="43" autocomplete="off" required></label>
-    <button class="button primary" type="submit">进入</button><small>凭据只用于本次访问，刷新页面后需重新进入。</small></form>
+    <p>首次加入团队请打开管理员发来的一次性邀请。已有临时链接可直接打开。</p>
+    <form class="stack panel box" id="login"><label class="field">个人登录码或本机管理员凭据<input name="key" type="password" maxlength="43" autocomplete="off" required></label>
+    <button class="button primary" type="submit">进入</button><small>每次登录最长 8 小时，刷新页面后需重新进入。管理员可在服务电脑私有目录查看 admin.txt。</small></form>
     </main>`
   if (ui.role === 'admin')
     return html`${header(button('logout', '退出', 'link'))}<main class="frame narrow stack"><h1>启用团队协作</h1>
@@ -51,21 +22,75 @@ function gate(ui) {
     <small>每个实例承载一个团队项目，可在项目内新增多个批次。已启用的项目不会被新文件覆盖。</small></main>`
   const v = ui.remote
   const top = header(
-    html`${button('refresh', '刷新', 'link', 'reset')}${button('logout', '退出', 'link')}`,
+    ui.exercise
+      ? controls()
+      : html`${button('refresh', '刷新', 'link', 'reset')}${button('logout', '退出', 'link')}`,
   )
-  const title = html`<div><div class="eyebrow">${v.team} · ${v.title}</div><h1>${v.name}</h1></div>`
+  const title = html`<div><div class="eyebrow">${ui.exercise ? '虚构样例 · ' : ''}${v.team} · ${v.title}</div><h1>${v.name}</h1></div>`
+  if (ui.role === 'invite')
+    return html`${top}<main class="frame narrow stack">
+      <div class="eyebrow">${v.team} · 一次性邀请</div><h1>以「${v.actor}」加入协作</h1>
+      ${block(
+        roles[v.permission],
+        html`<div class="stack">
+        <b>批次 ${v.batchId} ${v.area}</b><p>${permissions[v.permission]}</p>
+        <small>邀请截止 ${localTime(v.expires)} · ${v.ceiling ? '成员有效至 ' + localTime(v.ceiling) : '领取后有效 ' + v.days + ' 天'}（北京时间）</small>
+        <div class="note">确认团队和代号属于你。领取后邀请即失效，个人登录码只显示一次。</div>
+        ${button('activate', '领取个人登录码', 'primary', 'check')}
+      </div>`,
+      )}
+    </main>`
+  const status = html`<div class="sync-state flex between wrap">
+    <span>${v.actor} · ${roles[v.role]}</span><small data-sync role="status">第 ${v.revision} 版 · ${ui.exercise ? '本页角色演练' : '自动更新中'}</small></div>`
+  if (ui.role === 'observer') {
+    const r = v.totals
+    return html`${top}<main class="frame narrow stack">${title}${status}
+    ${block(
+      '本批服务进度',
+      html`<div class="stack">
+      <div class="flex between wrap"><strong>完成 ${r.done} / ${r.ready}</strong><span>有效用量 ${r.units} ${v.unit}</span></div>
+      <progress aria-label="完成进度" value="${r.done}" max="${r.ready || 1}"></progress>
+      ${grid(['待核对', '候补或待分配', '已核定工时'], [[r.issues, r.waiting, r.minutes + ' 分钟']])}
+      <small>${permissions.observer}</small></div>`,
+    )}
+    </main>`
+  }
+  if (ui.role === 'reviewer')
+    return html`${top}<main class="frame narrow stack">${title}${status}
+    ${block(
+      '出勤核定',
+      html`<div class="stack"><p>${permissions.reviewer}</p>
+      ${page(v.rows, ui.num, (slice) =>
+        grid(
+          ['成员', '班次', '签到时间', '服务工时'],
+          slice.map((row) => [
+            html`<b>${row.name}</b><small>${row.code}</small>`,
+            html`${row.role}<small>${row.start}</small>`,
+            localTime(row.checkedAt),
+            row.minutes === null
+              ? button('review', '核定', 'primary mini', 'clock', row.shiftId + '/' + row.person)
+              : pill(row.minutes + ' 分钟'),
+          ]),
+          '暂无已签到的成员',
+        ),
+      )}
+    </div>`,
+    )}
+    </main>`
   if (ui.role === 'worker')
-    return html`${top}<main class="frame narrow stack">${title}
-    <p>${v.area} · ${v.actor} · 只展示可认领或已分配给你的任务。</p>
+    return html`${top}<main class="frame narrow stack">${title}${status}
+    <p>${v.area} · 只展示可认领或已分配给你的任务。</p>
     ${!v.rows.length && html`<div class="panel empty">本组暂无可用任务</div>`}
-    ${v.rows.map((r) =>
-      block(
-        r.resource + ' × ' + r.units,
-        r.mine
-          ? html`<div class="stack"><div><b>${r.code} · ${r.reference}</b><p>${r.method} 通知 ${r.notify || '现场核实'} · 确认 ${r.confirmer || '现场核实'}</p>${r.note}</div>
+    ${page(v.rows, ui.num, (slice) =>
+      slice.map((r) =>
+        block(
+          r.resource + ' × ' + r.units,
+          r.mine
+            ? html`<div class="stack"><div><b>${r.code} · ${r.reference}</b><p>${r.method} 通知 ${r.notify || '现场核实'} · 确认 ${r.confirmer || '现场核实'}</p>${r.note}</div>
         ${r.stage !== 'done' && button('progress', '登记结果', 'primary', 'edit', r.id)}</div>`
-          : button('claim', '认领任务', 'soft', 'plus', r.id),
-        pill(r.status, r.stage === 'issue'),
+            : button('claim', '认领任务', 'soft', 'plus', r.id),
+          pill(r.status, r.stage === 'issue'),
+        ),
       ),
     )}
   </main>`
@@ -81,56 +106,158 @@ function gate(ui) {
         ? html`<form class="stack panel box" id="submit" autocomplete="off">
       ${intakeFields(v, {}, 'demands', true)}
       <small>带 * 的字段为必填。请使用团队代号，勿填写真实姓名或联系方式。登记内容由该团队管理。</small>
+      ${!ui.exercise && html`<small data-sync role="status"></small>`}
       <label class="check"><input type="checkbox" required>我已核对信息，代办时已取得授权</label>
       <button class="button primary" type="submit">提交登记</button>
     </form>`
-        : html`<div class="warning">当前尚未开放或已截止。到开放时间后请点刷新。</div>`
+        : html`<div class="warning">当前尚未开放或已截止。${!ui.exercise && '网页会按服务器时间检查开放状态，也可手动刷新。'}</div>`
     }
   </main>`
 }
 
-const roles = { worker: '分组执行人', intake: '自主登记', desk: '值班员' }
+function showKey(key) {
+  modal(
+    '保存个人登录码',
+    html`<div class="stack">
+    <div class="note">你已加入协作。下次登录或更换设备时，打开本团队首页并输入此码。</div>
+    <p>${location.origin}</p>
+    <textarea readonly aria-label="个人登录码" rows="2" autofocus>${key}</textarea>
+    <small>建议存入密码管理器。请勿转发或截图发群，遗失后由管理员重新邀请。</small>
+    ${button('dismiss', '已妥善保存', 'primary', 'check')}
+  </div>`,
+  )
+  dialog.querySelector('textarea').select()
+}
+function showInvitation(secret, g, member) {
+  const url = location.origin + (member ? '/#join=' : '/#access=') + secret
+  modal(
+    member ? '发送一次性邀请' : '仅显示本次入口',
+    html`<div class="stack">
+    <b>${g.actor} · ${roles[g.role]}</b>
+    <p>${member ? '请通过可信渠道单独交给本人。第一位领取者会获得个人登录码，请核对领取情况。' : '持有链接即可使用相应权限，转发前核对接收人。'}关闭后无法再次查看。</p>
+    <textarea readonly aria-label="${member ? '一次性邀请' : '临时协作链接'}" rows="3" autofocus>${url}</textarea>
+    ${['127.0.0.1', 'localhost'].includes(location.hostname) && html`<div class="warning">当前为本机测试链接，其他设备无法访问。请先配置 HTTPS 域名。</div>`}
+    ${button('dismiss', '已妥善保存', 'primary', 'check')}
+  </div>`,
+  )
+  dialog.querySelector('textarea').select()
+}
+function scopeFields(ui, b, existing) {
+  const available = Object.entries(roles).filter(
+    ([id]) =>
+      !(existing && id === 'intake') &&
+      (id !== 'reviewer' || (b.plan.hours && b.plan.shifts)) &&
+      (id !== 'planner' || b.plan.shifts),
+  )
+  return html`<div class="fields">
+    ${select('role', '权限', available, existing?.role || 'worker')}
+    ${select('area', b.plan.areaLabel + '（分组执行人必选）', [['', '选择分组'], ...summary(ui.project, b).areas], existing?.area || '')}
+    <small class="full" data-permission aria-live="polite"></small>
+  </div>`
+}
+function watchRole() {
+  const el = dialog.querySelector('[name=role]')
+  const target = dialog.querySelector('[data-permission]')
+  const method = dialog.querySelector('[name=method]')
+  function sync() {
+    const role = el.value
+    target.textContent = permissions[role]
+    dialog.querySelector('[name=area]').disabled = role !== 'worker'
+    if (!method) return
+    if (role === 'intake') method.value = 'link'
+    if (['planner', 'reviewer'].includes(role)) method.value = 'member'
+    method.disabled = ['intake', 'planner', 'reviewer'].includes(role)
+    const member = method.value === 'member'
+    const days = dialog.querySelector('[name=days]')
+    days.disabled = !member
+    days.closest('label').hidden = !member
+    dialog.querySelector('[type=submit]').textContent = member ? '生成一次性邀请' : '生成临时链接'
+    dialog.querySelector('[data-method]').textContent = member
+      ? '邀请仅能领取一次，成员使用个人登录码，可分别在多台设备登录。'
+      : '持有链接即可访问。请控制有效期，离岗时撤销。'
+  }
+  el.onchange = sync
+  if (method) method.onchange = sync
+  sync()
+}
 function links(ui, b, issue) {
-  const { links } = ui
-  const rows = links.map((l) => [
-    l.actor,
-    roles[l.role] + (l.role === 'desk' ? ' · 整个项目' : ' · 批次 ' + l.batchId + ' ' + l.area),
-    localTime(l.expires),
-    button('revoke', '撤销', 'mini warn', null, l.id),
+  const rows = ui.links.map((g) => [
+    html`<b>${g.actor}</b><small>${g.kind === 'invite' ? '等待领取' : g.kind === 'member' ? '个人成员 · ' + g.devices + ' 个会话' : '临时链接'}</small>`,
+    html`${roles[g.role]}<small>批次 ${g.batchId} ${g.area}</small>`,
+    localTime(g.expires),
+    html`<div class="flex wrap">
+    ${g.kind === 'member' && html`${button('revise', '调整', 'mini light', null, g.id)}${button('resetMember', '重发', 'mini light', null, g.id)}`}
+    ${button('revoke', '撤销', 'mini warn', null, g.id)}
+    </div>`,
   ])
-  const { summary } = require('../../core/work/access')
   form(
     '协作入口',
     html`<div class="stack">
-    <div class="note">当前批次 · ${b.name}<p class="small">持有链接即拥有相应权限。仅向指定人员单独提供，离岗请撤销。登记入口可按服务范围分发。</p></div>
+    <div class="flex wrap between"><h3>批次 ${b.id} · ${b.name}</h3>${button('security', '权限记录', 'light mini', 'book')}</div>
+    ${scopeFields(ui, b)}
     <div class="fields">
-    ${select('role', '权限', Object.entries(roles), 'worker')}
-    ${field('actor', '唯一代号', '', { limit: 32, required: true, placeholder: '如 早班甲' })}
-    ${select('area', b.plan.areaLabel + '（分组执行人必选）', [['', '选择分组'], ...summary(ui.project, b).areas], '')}
-    ${number('hours', '有效小时', 24, 1, 168)}</div>
-    <small>分组执行人只能认领和处理本组任务。自主登记不能读取名单。值班员可查看、编辑和导出整个项目明细。</small>
-    ${grid(['代号', '范围', '到期时间', '操作'], rows, '当前没有有效的协作入口')}
-    </div>`,
+      ${field('actor', '唯一代号', '', { limit: 32, required: true, placeholder: '如 早班甲' })}
+      ${select(
+        'method',
+        '加入方式',
+        [
+          ['link', '临时链接'],
+          ['member', '个人成员'],
+        ],
+        'link',
+      )}
+      ${number('hours', '链接有效小时', 24, 1, 168)}
+      ${number('days', '领取后有效天数', 30, 1, 365)}
+    </div>
+    <small data-method></small>
+    <details><summary>接续已有代号或任务</summary>
+      ${check('bind', '已核对本人身份，允许接续该代号下的原任务及明细')}
+    </details>
+    <h3>所有批次的有效入口 · ${rows.length}</h3>
+    ${grid(['代号', '权限范围', '到期时间', '管理'], rows, '当前没有有效的协作入口')}
+  </div>`,
     '生成临时链接',
-    async (f) => {
+    async (f, target) => {
+      const member = target.elements.method.value === 'member'
       const result = await issue({
         role: f.role,
         actor: f.actor,
         batchId: b.id,
-        area: f.area,
+        area: f.area || '',
         hours: +f.hours,
+        member,
+        ...(member ? { days: +f.days } : {}),
+        bind: !!f.bind,
       })
-      const url = location.origin + '/#access=' + result.secret
-      modal(
-        '仅显示本次入口',
-        html`<div class="stack"><b>${f.actor} · ${roles[f.role]}</b><p>该链接包含临时凭据，转发前核对接收人。关闭后无法再次查看，可撤销并重新生成。</p>
-        <textarea readonly aria-label="临时协作链接" rows="3" autofocus>${url}</textarea>
-        ${location.hostname === '127.0.0.1' && html`<div class="warning">当前为本机测试链接，其他设备无法访问。请先配置 HTTPS 域名。</div>`}
-        ${button('dismiss', '已妥善保存', 'primary', 'check')}</div>`,
-      )
-      dialog.querySelector('textarea').select()
+      showInvitation(result.secret, f, member)
     },
     true,
   )
+  watchRole()
 }
-module.exports = { login, fragment, request, gate, links }
+function revise(ui, b, g, run) {
+  form(
+    '调整 ' + g.actor + ' 的权限',
+    html`<div class="stack">
+    <div class="warning">原有授权会替换为批次 ${b.id} · ${b.name} 的新权限。所有已登录设备会立即退出，个人登录码及原有效期保留。</div>
+    ${scopeFields(ui, b, g)}
+  </div>`,
+    '调整并退出旧设备',
+    (f) => run({ id: g.id, role: f.role, area: f.area || '', batchId: b.id }),
+  )
+  watchRole()
+}
+function security(ui) {
+  modal(
+    '权限和迁移记录',
+    html`<div class="stack">
+    <p>本实例最近 100 条记录 · 北京时间。随项目迁出的业务记录可在「交接记录」中查看。</p>
+    ${grid(
+      ['时间', '经手人', '操作', '范围'],
+      ui.remote.events.map((e) => [localTime(e.at), e.actor, e.action, e.detail]),
+    )}
+  </div>`,
+    true,
+  )
+}
+module.exports = { gate, links, showKey, showInvitation, revise, security }

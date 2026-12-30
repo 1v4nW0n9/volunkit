@@ -43,7 +43,7 @@ function header(right) {
   return html`<header class="bar-head"><div class="frame head-inner">${brand()}<div class="flex wrap top-links">${right}</div></div></header>`
 }
 function scenes() {
-  return html`<div class="section-title flex between wrap"><div><h2>选择一个场景</h2><p>用虚构数据试一遍，随时可以重来。</p></div>${line('package', '体验原生小程序流程', 'demo')}</div>
+  return html`<div class="section-title flex between wrap"><div><h2>选择一个场景</h2><p>进入样例后点「体验多人协作」，可以轮流扮演不同角色。</p></div>${line('package', '体验原生小程序流程', 'demo')}</div>
     <div class="scenes">${site.scenes.map(
       (s) => html`<button class="scene panel" data-action="try" data-value="${s.id}">
       <img src="${site.images[s.art]}" alt=""><span class="scene-copy"><strong>${s.name}${icon('arrow', 17)}</strong><small>${s.intro}</small></span></button>`,
@@ -64,8 +64,8 @@ function web() {
   <p>从离线项目接续工作，支持自主登记、电话和纸单补录、分组认领及回执。无需把数据交给 VolunKit。</p>
   <ol><li>解压服务包，用 Node.js 22.15 以上版本运行 <code>node server.cjs</code>。</li>
   <li>先在本机打开 <code>http://127.0.0.1:8787</code>，按终端提示登录。</li>
-  <li>让原端停写并保存项目，迁入空实例，核对进度。</li>
-  <li>面向他人使用前，按包内说明设置 HTTPS 域名和访问限制，再按岗位分发入口。</li></ol>
+  <li>原端先保存备份，再点「迁移项目 → 在线协作」。在网页迁入并核对进度。</li>
+  <li>按包内说明配置 HTTPS 域名和访问限制，再按岗位分发一次性邀请或临时链接。</li></ol>
   <div class="flex wrap">${button('package', '下载独立网页服务', 'primary', 'download', 'web')}${button('mode', '先建离线项目', 'light', null, 'local')}</div>
   </div><aside class="note"><h3>迁入时保留什么？</h3><p>项目规则、批次、明细、排班、核定记录和任务进度都会保留。授权需重新设置。</p>
   <p>同一时间请选择一个写入端。切换前另存备份，避免两份记录分叉。</p></aside></section>`
@@ -175,7 +175,8 @@ function help() {
     <div><h3>1 · 先选场景</h3><p>样例可以直接操作。正式使用时新建空白项目，填写团队名称，选择个人、家庭、通用资源或实物登记方式。</p></div>
     <div><h3>2 · 核对名单和分工</h3><p>导入表格或代录需求。待核对项不占资源，修改后会重新计算。可以按可用时间和资质排班，签到与核时分开办理。</p></div>
     <div><h3>3 · 记录交付</h3><p>按分组查看与打印任务，遇到异常先标记再跟进，确认完成后统一交接。通知文案由值班员核对并自行发送。</p></div>
-    <div><h3>4 · 保存与迁移</h3><p>离线版不自动保存。请下载明文项目文件并验证能恢复。只交给受权人员，勿公开分享。启用网页或微信前先停写并备份旧端。</p></div>
+    <div><h3>4 · 邀请同伴</h3><p>样例可点「体验多人协作」切换角色。真实协作请在团队网页选择批次，按分工创建个人成员或临时链接。微信项目由管理员向在册成员授权。</p></div>
+    <div><h3>5 · 保存与迁移</h3><p>离线版不自动保存。保存一份备份，再点「迁移项目」暂停写入。明文文件只交给接手人。接收前核对编号、批次、进度和工时，使用前可撤回。需要接回时，从最新端迁回原端。</p></div>
     ${button('dismiss', '知道了', 'primary')}</div>`,
   )
 }

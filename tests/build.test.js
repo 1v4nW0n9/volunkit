@@ -486,4 +486,47 @@ test('packaged cloud client and function interoperate through the SDK boundary w
   assert.equal((await call('helper', 'view')).view.totalMinutes, 90)
   await call('operator', 'workspaceGrant', { userId: checked.view.me.id, area: '' })
   assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
+
+  actor = 'operator'
+  await adminPage.tap('refresh')
+  await adminPage.tap('showJobs')
+  assert.match(adminPage.render().text, /没有待交班的任务/)
+  await adminPage.tap('pickMember', {}, { value: String(index) })
+  await adminPage.tap('pickPermission', {}, { value: '3' })
+  await adminPage.tap('duration', {}, { value: '12' })
+  mini.answers.push('午班甲')
+  await adminPage.tap('grant')
+  assert.match(adminPage.render().text, /进度观察员/)
+  actor = 'helper'
+  const observer = await mini.open('project')
+  assert.match(observer.render().text, /仅看汇总/)
+  assert.doesNotMatch(observer.render().text, /测试家庭|认领任务/)
+  actor = 'operator'
+  await adminPage.tap('pause', { to: 'offline' })
+  assert.match(adminPage.render().text, /已暂停写入/)
+  assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
+  const outward = (await call('operator', 'workspaceTransfer')).project
+  assert.equal(adminPage.page.data.workspace.checksum, outward.sha256)
+  const { sha256 } = require('../cloudfunctions/volunkit/storage')
+  const travel = require('../core/work/transfer')
+  const payload = travel.read(outward, sha256)
+  const back = travel.checkpoint(payload.project, payload.history, {
+    id: 'offline-boundary-0001',
+    at: now,
+    from: 'offline',
+    to: 'wechat',
+  })
+  const file = travel.seal(travel.outgoing(payload.project, payload.history, back), sha256)
+  await adminPage.page.install(file)
+  assert.match(adminPage.render().text, /原项目第/)
+  assert.match(adminPage.render().text, /文件校验通过/)
+  assert.match(adminPage.render().text, /offline-boundary-0001/)
+  await adminPage.tap('receive')
+  assert.match(adminPage.render().text, /撤回迁入/)
+  assert.deepEqual(copy(adminPage.page.data.workspace.grants), [])
+  await adminPage.tap('undo')
+  assert.match(adminPage.render().text, /已暂停写入/)
+  await adminPage.tap('resume')
+  assert.doesNotMatch(adminPage.render().text, /已暂停写入/)
+  assert.equal((await call('helper', 'workspaceView')).code, 'FORBIDDEN')
 })

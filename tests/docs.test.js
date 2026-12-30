@@ -12,6 +12,7 @@ const documents = [
   'SECURITY.md',
   'docs/toolkit.md',
   'docs/web.md',
+  'docs/migration.md',
   'docs/roadmap.md',
   'docs/configuration.md',
   'docs/architecture.md',

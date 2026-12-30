@@ -6,6 +6,10 @@ const { stages } = require('../../core/service')
 const { table, names, sources, status, forms, strategies, normalize } = require('../../core/work/plan')
 const { inspect } = require('../../core/work/inspect')
 const { ledger } = require('../../core/work/shifts')
+const { roles } = require('../../core/work/access')
+const { banner } = require('./transfer')
+const { controls } = require('./rehearsal')
+const { team } = require('./team')
 const { announcement } = require('../../io/reports')
 
 const nav = {
@@ -13,13 +17,18 @@ const nav = {
   demands: ['需求名单', 'users'],
   resources: ['资源汇总', 'sliders'],
   tasks: ['任务与交付', 'check'],
+  ...(site.online ? { team: ['成员与交班', 'users'] } : {}),
   shifts: ['志愿者排班', 'calendar'],
   hours: ['工时统计', 'clock'],
   notice: ['通知与答疑', 'bell'],
   history: ['交接记录', 'book'],
 }
-function menu(plan) {
-  return Object.entries(nav).filter(([id]) => !['shifts', 'hours'].includes(id) || plan[id])
+function menu(plan, role = 'admin') {
+  const allowed = { desk: ['overview', 'demands', 'resources', 'tasks', 'notice'], planner: ['shifts'] }
+  return Object.entries(nav).filter(
+    ([id]) =>
+      (!allowed[role] || allowed[role].includes(id)) && (!['shifts', 'hours'].includes(id) || plan[id]),
+  )
 }
 function tabs(choices, current, key) {
   return html`<div class="tabs">${choices.map(([id, label]) => html`<button data-action="${key}" data-value="${id}" aria-pressed="${String(id === current)}">${label}</button>`)}</div>`
@@ -162,7 +171,9 @@ function records(ui, b, kind, r = inspect(b, kind)) {
               ? frozen
                 ? '已固定'
                 : compact('restore', '恢复', row.id)
-              : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}</div>`,
+              : ui.role === 'desk' && (row.task.owner || row.task.stage !== 'pending')
+                ? '已分工，请联系管理员更正'
+                : html`<div class="flex wrap">${!frozen && compact('edit', '核对', row.id, 'edit')}${line('exclude', '排除', row.id, null)}</div>`,
           ]
         }),
         '当前分类没有记录',
@@ -181,7 +192,7 @@ function limits(ui, b, r) {
       '有效资源 · ' + r.units + ' ' + form.unit,
       html`<div class="stack"><small>未计入 ${r.issues.length} 条待核对、${r.waiting.length} 条候补或待分配和 ${r.removed.length} 条已排除记录。</small>
     ${grid(['资源', '有效记录', '用量'], rows, '尚无有效需求')}</div>`,
-      html`<div class="flex wrap">${compact('printTotals', '打印汇总', null, 'note')}${compact('export', '导出报表', null, 'download', 'primary')}</div>`,
+      html`<div class="flex wrap">${compact('printTotals', '打印汇总', null, 'note')}${ui.role === 'admin' && compact('export', '导出报表', null, 'download', 'primary')}</div>`,
     )}
     ${block(
       plan.areaLabel + '明细',
@@ -228,7 +239,7 @@ function tasks(ui, b, r) {
           html`${row.resource} × ${row.units} ${row.values.method}
         <small>通知 ${row.parties.notify || '现场核实'} · 确认 ${row.parties.confirmer || '现场核实'}</small>`,
           html`${pill(status(plan, row.task.stage), row.task.stage === 'issue')}<small>${row.task.owner || '待分工'} ${row.task.delivery?.note}</small>`,
-          html`<div class="flex wrap">${row.task.stage !== 'done' && line('assign', '分工', row.id, null)}${compact('progress', '登记', row.id, 'edit')}</div>`,
+          html`<div class="flex wrap">${row.task.stage !== 'done' && line('assign', '分工', row.id, null)}${(ui.role === 'admin' || row.task.stage !== 'done') && compact('progress', '登记', row.id, 'edit')}</div>`,
         ]),
         '没有符合筛选条件的有效任务',
       ),
@@ -331,6 +342,7 @@ function history(ui, b) {
       '交接与迁移',
       html`<div class="stack"><p>当前项目共 ${ui.project.batches.length} 批。保存项目文件会带走规则、所有批次、明细、排班、核定记录和进度。换端前先停止原端写入。</p>
       <div class="flex wrap">${button('save', '保存项目', 'primary', 'download')}
+      ${button('transfer', '迁移项目', 'light', 'switch')}
       ${!site.online && html`${!ui.project.sample && button('starter', '导出空白工具', 'light', 'download')}${button('mode', '准备在线协作', 'light', 'users', 'web')}${button('mode', '准备独立小程序', 'light', 'code', 'wechat')}`}</div>
       <small>明文文件只交给受权人。新环境需重新授权成员。离线经手人是手填代号，记录不构成身份认证。</small></div>`,
     )}
@@ -357,6 +369,7 @@ function board(ui, b) {
     demands: () => records(ui, b, 'demands', r),
     resources: () => limits(ui, b, r),
     tasks: () => tasks(ui, b, r),
+    team: () => team(ui, b, r),
     shifts: () => shifts(ui, b),
     hours: () => hours(ui, b),
     notice: () => notices(ui, b),
@@ -364,43 +377,47 @@ function board(ui, b) {
   }
   return html`${header(html`
     ${
-      site.online
-        ? html`${button('refresh', '刷新', 'link', 'reset')}${admin && button('links', '协作入口', 'light', 'users')}${button('logout', '退出', 'link')}`
-        : html`${button('home', '首页', 'link', 'back')}${button('open', '打开项目', 'light', 'upload')}`
+      ui.exercise
+        ? controls()
+        : site.online
+          ? html`${button('refresh', '刷新', 'link', 'reset')}${admin && button('links', '协作入口', 'light', 'users')}${button('logout', '退出', 'link')}`
+          : html`${button('home', '首页', 'link', 'back')}${button('open', '打开项目', 'light', 'upload')}`
     }
-    ${button('save', '保存项目', 'primary', 'download')}`)}
+    ${admin && button('save', '保存项目', 'primary', 'download')}`)}
   <div class="frame work">
     <aside class="sidebar">
       <div class="project-title"><div class="flex"><span class="dot" style="background:${p.color}"></span><small>${p.team}</small></div>
       <h2>${p.title}</h2>${admin && line('brand', '项目设置', null, 'edit')}</div>
-      <nav aria-label="项目功能">${menu(b.plan).map(([id, [label, ico]]) => html`<button data-action="go" data-value="${id}" aria-pressed="${String(id === tab)}">${icon(ico, 19)}${label}${id === 'demands' && !!r.issues.length && pill(r.issues.length, true)}</button>`)}</nav>
+      <nav aria-label="项目功能">${menu(b.plan, ui.role).map(([id, [label, ico]]) => html`<button data-action="go" data-value="${id}" aria-pressed="${String(id === tab)}">${icon(ico, 19)}${label}${id === 'demands' && !!r.issues.length && pill(r.issues.length, true)}</button>`)}</nav>
       <div class="side-help">${line('help', '使用指南', null, 'help')}<small>VolunKit · ${site.version}</small></div>
     </aside>
     <main class="stack workspace">
       <div class="flex between wrap context">
         <div class="flex wrap">
-          ${p.sample ? pill('虚构样例', true) : pill(site.online ? '在线协作' : '本机离线')}
-          ${p.sample ? line('new', '新建正式项目') : html`<small>第 ${p.revision} 版</small>`}
-          ${site.online ? html`<small>${ui.actor}</small>` : line('actor', '经手人 · ' + ui.actor, null, 'edit')}
+          ${p.sample || ui.exercise ? pill('虚构样例', true) : pill(site.online ? '在线协作' : '本机离线')}
+          ${p.sample ? html`${line('rehearse', '体验多人协作', null, 'users')}${line('new', '新建正式项目')}` : html`<small>第 ${p.revision} 版</small>`}
+          ${site.online || ui.exercise ? html`<small>${ui.actor}${!admin && ' · ' + roles[ui.role]}</small>` : line('actor', '经手人 · ' + ui.actor, null, 'edit')}
         </div>
         <div class="flex wrap">
           ${p.batches.length > 1 && html`<select aria-label="选择批次" name="batch">${p.batches.map((x) => html`<option value="${x.id}" ${x.id === b.id && html`selected`}>${x.name}</option>`)}</select>`}
           ${admin && line('batch', '新批次', null, 'plus')}
           ${admin && !b.order && line('settings', '批次规则', null, 'sliders')}
+          ${admin && line('transfer', '迁移项目', null, 'switch')}
         </div>
       </div>
+      ${admin && banner(ui)}
       <div class="work-head flex between wrap">
         <div class="grow"><h1>${b.name}</h1>
-          <small>${site.online ? '操作保存到团队服务器，处理前请刷新' : ui.dirty ? '本页有未导出的改动，请及时保存项目' : '仅在当前页面处理，关闭前请保存项目'}</small>
+          <small data-sync role="status">${ui.exercise ? '本页角色演练 · 操作只更新虚构样例' : site.online ? '已连接团队服务器 · 自动更新中' : ui.dirty ? '本页有未导出的改动，请及时保存项目' : '仅在当前页面处理，关闭前请保存项目'}</small>
         </div>
         <div class="flex wrap">${!b.order && ['overview', 'demands'].includes(tab) && !!r.lines.length && quick(ui)}
-          ${!['resources', 'history'].includes(tab) && button('export', '导出', 'light', 'download')}
+          ${admin && !['resources', 'history', 'team'].includes(tab) && button('export', '导出', 'light', 'download')}
         </div>
       </div>
       <div class="mobile-nav">${select(
         'nav',
         '项目功能',
-        menu(b.plan).map(([id, [label]]) => [id, label]),
+        menu(b.plan, ui.role).map(([id, [label]]) => [id, label]),
         ui.tab,
       )}</div>
       ${content[tab]()}

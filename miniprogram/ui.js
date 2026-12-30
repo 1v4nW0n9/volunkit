@@ -72,7 +72,7 @@ async function exportProject(page, cmd) {
     success: () =>
       wx.shareFileMessage({
         filePath,
-        fileName: 'VolunKit-项目交接.json',
+        fileName: cmd.type === 'workspaceTransfer' ? 'VolunKit-项目迁移.json' : 'VolunKit-项目交接.json',
         complete: () => fs.unlink({ filePath, fail: () => {} }),
       }),
     fail: () => app.error(page, '写入交接文件失败，请检查剩余空间'),

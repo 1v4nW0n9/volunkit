@@ -1089,3 +1089,31 @@ form label.check {
     min-height: 6mm;
   }
 }
+.transfer {
+  max-width: 900px;
+  padding-block: 36px 64px;
+}
+.transfer code,
+dialog code {
+  overflow-wrap: anywhere;
+}
+.delta {
+  color: #0c6250;
+  font-weight: 700;
+}
+.sync-state {
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding-block: 4px 12px;
+}
+.sync-state + p {
+  margin-top: 0;
+}
+[data-permission] {
+  border-inline-start: 3px solid var(--primary);
+  padding-left: 12px;
+}
+details .grid-table,
+details .check {
+  margin-top: 12px;
+}

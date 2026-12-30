@@ -136,7 +136,10 @@ function manageMember(state, ctx, cmd, user) {
   target.status = cmd.status
   if (target.status !== 'active') {
     const grant = state.workspace?.grants.find((g) => g.userId === target.id)
-    if (grant) grant.enabled = false
+    if (grant?.enabled) {
+      grant.enabled = false
+      state.workspace.accessVersion = state.revision + 1
+    }
   }
   target.roles = cmd.status === 'active' ? [...cmd.roles] : []
   target.qualifications = cmd.status === 'active' ? copy(cmd.qualifications) : {}

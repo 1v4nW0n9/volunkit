@@ -1,6 +1,6 @@
 const http = require('node:http')
 const { RuleError, ensure } = require('../core/validate')
-const { MAX_BYTES } = require('../core/work/plan')
+const { LIMIT } = require('../core/work/transfer')
 
 function webServer(store, html, publicOrigin) {
   const origin = new URL(publicOrigin)
@@ -42,7 +42,7 @@ function webServer(store, html, publicOrigin) {
         'INPUT',
         '请使用 JSON 请求',
       )
-      const limit = ['admin', 'desk'].includes(role) ? MAX_BYTES + 4096 : 16 * 1024
+      const limit = ['admin', 'desk', 'planner'].includes(role) ? LIMIT + 4096 : 16 * 1024
       ensure(
         !req.headers['content-length'] || Number(req.headers['content-length']) <= limit,
         'SIZE',
@@ -65,11 +65,14 @@ function webServer(store, html, publicOrigin) {
     } catch (error) {
       if (error instanceof RuleError) {
         const code = error.code
-        return send({ AUTH: 401, ACCESS: 403, ORIGIN: 403, STALE: 409, SIZE: 413 }[code] || 400, {
-          ok: false,
-          code,
-          message: error.message,
-        })
+        return send(
+          { AUTH: 401, ACCESS: 403, ORIGIN: 403, STALE: 409, FROZEN: 409, SIZE: 413 }[code] || 400,
+          {
+            ok: false,
+            code,
+            message: error.message,
+          },
+        )
       }
       return send(500, { ok: false, code: 'SERVER', message: '服务无法完成本次操作，请先刷新核对' })
     }

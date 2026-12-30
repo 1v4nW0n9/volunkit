@@ -1,3 +1,4 @@
+const { readOnly } = require('../core/operations')
 const { emptyState, execute } = require('../core/engine')
 const { request } = require('../core/request')
 const { localTime, ensure } = require('../core/validate')
@@ -149,8 +150,7 @@ function localSession(config, storage, clock = Date.now) {
   if (!saved || saved.signature !== signature) reset()
   function call(input) {
     const cmd = { ...input }
-    if (!['view', 'report', 'projectExport', 'workspaceView', 'workspaceExport'].includes(cmd.type))
-      cmd.requestId = cmd.requestId || requestId()
+    if (!readOnly(cmd.type)) cmd.requestId = cmd.requestId || requestId()
     if (cmd.type !== 'report' && !String(cmd.type).startsWith('workspace') && !cmd.token && saved.token)
       cmd.token = saved.token
     const ctx = demoContext(config, saved.actor, clock())

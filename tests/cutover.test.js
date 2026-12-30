@@ -1,0 +1,392 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { defaults, NOW } = require('./fixture')
+const { copy } = require('../core/validate')
+const { readOnly } = require('../core/operations')
+const { create, change } = require('../core/work/project')
+const { defaults: plan } = require('../core/work/plan')
+const transfer = require('../core/work/transfer')
+const { store, random } = require('../server/store')
+const { handler, accountId, MAX_BYTES, PROJECT_LIMIT } = require('../cloudfunctions/volunkit/service')
+const { sha256, sizeOf } = require('../cloudfunctions/volunkit/storage')
+
+const ctx = { now: NOW, actor: '登记甲' }
+const config = defaults()
+const appId = 'cloud-cutover'
+const who = (id) => accountId(appId, id)
+const sample = (count = 4) => {
+  let p = create(
+    {
+      id: 'cutover_demo',
+      title: '守护河流',
+      name: '自然课堂',
+      color: '#116654',
+      team: '独立小队',
+      teamKey: config.team.key,
+      plan: plan('family'),
+    },
+    ctx,
+  )
+  const rows = Array.from({ length: count }, (_, i) => ({
+    line: i + 2,
+    values: {
+      code: 'F' + (i + 1),
+      area: '北组',
+      reference: '林间家庭' + (i + 1),
+      adults: '1',
+      children: '2',
+      requester: '代办' + (i + 1) + '甲'.repeat(35),
+      beneficiary: '家长' + (i + 1) + '乙'.repeat(35),
+      notify: '陪同' + (i + 1) + '丙'.repeat(35),
+      confirmer: '接送' + (i + 1) + '丁'.repeat(35),
+    },
+  }))
+  p = change(p, { type: 'import', batchId: 1, kind: 'demands', rows }, ctx)
+  for (const entry of [
+    {
+      type: 'add',
+      source: 'paper',
+      kind: 'volunteers',
+      values: { code: 'M001', name: '阿希', skills: '基础培训' },
+    },
+    {
+      type: 'addShift',
+      shift: {
+        role: '讲解',
+        area: '北组',
+        requires: '基础培训',
+        start: '2027-04-06 09:00',
+        minutes: 120,
+        minimum: 1,
+        maximum: 1,
+      },
+    },
+    { type: 'schedule' },
+  ])
+    p = change(p, { ...entry, batchId: 1 }, ctx)
+  return p
+}
+// Optimistic multi-document transaction fixture. Deliberately fail one write
+// after earlier chunks have been staged and retry conflicting transactions.
+function cloud() {
+  let records = new Map(),
+    seq = 0,
+    now = NOW,
+    version = 0,
+    retries = 0,
+    fail = ''
+  const docs = (map) => ({
+    collection(name) {
+      assert.equal(name, 'volunkit')
+      return {
+        doc(id) {
+          return {
+            get: async () => ({ data: copy(map.get(id) || null) }),
+            set: async ({ data }) => {
+              if (fail === id) throw Error('private data')
+              assert.ok(sizeOf(data) <= MAX_BYTES)
+              map.set(id, copy(data))
+            },
+            remove: async () => map.delete(id),
+          }
+        },
+      }
+    },
+  })
+  const db = {
+    collection: (name) => docs(records).collection(name),
+    async runTransaction(work) {
+      for (let attempt = 0; attempt < 10; ++attempt) {
+        const before = version
+        const batch = new Map(records)
+        const result = await work(docs(batch))
+        if (before !== version) {
+          retries++
+          continue
+        }
+        records = batch
+        version++
+        return result
+      }
+      throw Error('too many tests in flight')
+    },
+  }
+  async function send(id, type, fields = {}) {
+    const call = handler({
+      db,
+      appId,
+      config,
+      getContext: () => ({ APPID: appId, OPENID: id }),
+      adminIds: [who('admin')],
+      clock: () => now,
+    })
+    return call({ type, ...(!readOnly(type) ? { requestId: 'operation_' + ++seq } : {}), ...fields })
+  }
+  async function ok(id, type, fields = {}) {
+    const r = await send(id, type, fields)
+    assert.equal(r.ok, true, type + ' ' + (r.message || r.code))
+    return r
+  }
+  const admin = (type, fields) => ok('admin', type, fields)
+  async function enroll(actor, name) {
+    await ok(actor, 'apply', { name })
+    await admin('member', { userId: who(actor), roles: [], status: 'active', qualifications: {} })
+  }
+  function grant(id, role, actor, other = {}) {
+    return admin('workspaceGrant', { role, userId: who(id), area: '北组', batchId: 1, actor, ...other })
+  }
+  return {
+    send,
+    ok,
+    admin,
+    enroll,
+    grant,
+    docs: () => records,
+    fail: (id) => {
+      fail = id
+    },
+    tick: (hours) => {
+      now += hours * 3600000
+    },
+    retries: () => retries,
+  }
+}
+const act = (view, operation, rest = {}) => ({
+  epoch: view.epoch,
+  revision: view.revision,
+  operation,
+  ...rest,
+})
+function pack(project, history, from, to) {
+  const hop = transfer.checkpoint(project, history, { id: random(), at: NOW, from, to })
+  return transfer.seal(transfer.outgoing(project, history, hop), sha256)
+}
+
+test('WeChat roles separate attendance, review and totals, reauthorize old commands and refuse a different retry payload', async () => {
+  const c = cloud()
+  await c.admin('workspaceInstall', { project: sample() })
+  for (const [id, role, name] of [
+    ['host', 'planner', '小草'],
+    ['lead', 'reviewer', '小舟'],
+    ['guest', 'observer', '观察岗'],
+  ]) {
+    await c.enroll(id, name)
+    await c.grant(id, role, name, { hours: 2 })
+  }
+  const initial = (await c.ok('host', 'workspaceView')).workspace
+  const guest = (await c.ok('guest', 'workspaceView')).workspace
+  assert.doesNotMatch(JSON.stringify(initial), /基础培训|林间家庭|代办|陪同/)
+  assert.doesNotMatch(JSON.stringify(guest), /M001|阿希|林间家庭|接送/)
+  const check = { type: 'checkin', shiftId: 1, person: 1 }
+  const approve = { ...check, type: 'approve', minutes: 105 }
+  assert.equal((await c.send('host', 'workspaceAct', act(initial, approve))).code, 'ACCESS')
+  assert.equal((await c.send('guest', 'workspaceAct', act(guest, check))).code, 'ACCESS')
+  const payload = act(initial, check, { requestId: 'checking_id' })
+  const result = await c.ok('host', 'workspaceAct', payload)
+  assert.equal(result.workspace.rows[0].checkedAt, NOW)
+  assert.equal((await c.ok('host', 'workspaceAct', payload)).replayed, true)
+  assert.equal((await c.send('host', 'workspaceAct', { ...payload, operation: approve })).code, 'REPLAY')
+  const lead = (await c.ok('lead', 'workspaceView')).workspace
+  const { accessVersion } = (await c.admin('workspaceView')).workspace
+  assert.equal(lead.rows[0].minutes, null)
+  await c.ok('lead', 'workspaceAct', act(lead, approve))
+  assert.equal((await c.ok('guest', 'workspaceView')).workspace.totals.minutes, 105)
+  await c.grant('host', 'worker', '小草', { hours: 1 })
+  assert.equal(
+    (await c.send('admin', 'workspaceGrant', { userId: who('host'), area: '', accessVersion })).code,
+    'STALE',
+  )
+  assert.equal((await c.ok('host', 'workspaceView')).workspace.role, 'worker')
+  assert.equal((await c.send('host', 'workspaceAct', payload)).code, 'STALE')
+  assert.equal(
+    (await c.send('host', 'workspaceAct', act(initial, { type: 'claim', id: 1 }))).code,
+    'STALE',
+  )
+  c.tick(1)
+  assert.equal((await c.send('host', 'workspaceView')).code, 'FORBIDDEN')
+  assert.equal((await c.ok('host', 'view')).view.canWork, false)
+  assert.equal((await c.send('host', 'workspaceAct', payload)).code, 'FORBIDDEN')
+  assert.equal((await c.send('guest', 'workspacePause', { revision: 1, to: 'web' })).code, 'FORBIDDEN')
+})
+test('concurrent native workers claim separately, see a single winner on the same task and cannot follow across scopes', async () => {
+  const c = cloud()
+  await c.admin('workspaceInstall', { project: sample(124) })
+  for (const id of ['one', 'two']) {
+    await c.enroll(id, id)
+    await c.grant(id, 'worker', id)
+  }
+  const read = async (id, page = 0) => (await c.ok(id, 'workspaceView', { page })).workspace
+  const first = await read('one'),
+    second = await read('two')
+  assert.deepEqual([first.total, first.pages, first.rows.length], [124, 3, 60])
+  assert.equal((await read('two', 2)).rows.length, 4)
+  const claim = (user, v, id) => c.send(user, 'workspaceAct', act(v, { type: 'claim', id }))
+  const claims = await Promise.all([claim('one', first, 1), claim('two', second, 2)])
+  assert.ok(claims.every((r) => r.ok))
+  const now = [await read('one'), await read('two')]
+  const race = await Promise.all([claim('one', now[0], 3), claim('two', now[1], 3)])
+  assert.equal(race.filter((r) => r.ok).length, 1)
+  assert.equal(race.filter((r) => r.code === 'STALE').length, 1)
+  assert.ok(c.retries() >= 2)
+  await c.admin('workspaceGrant', { userId: who('one'), area: '' })
+  assert.equal((await c.send('one', 'workspaceView')).code, 'FORBIDDEN')
+})
+test('web → WeChat → offline → WeChat → web preserves the same project and leaves every device grant behind', async (t) => {
+  const c = cloud()
+  const key = random()
+  const db = store(':memory:', key, () => NOW)
+  t.after(() => db.close())
+  const owner = (body) => db.operate(key, body)
+  const p = sample()
+  owner({ op: 'install', data: p })
+  const link = owner({
+    op: 'issue',
+    data: { actor: '网页执行', role: 'worker', batchId: 1, area: '北组', hours: 6 },
+  }).result.secret
+  owner({ op: 'pause', revision: p.revision, data: { to: 'wechat' } })
+  const file = owner({ op: 'download' }).result.file
+  const damaged = copy(file)
+  damaged.project.title = '改动'
+  assert.equal((await c.send('admin', 'workspaceInstall', { project: damaged })).code, 'CHECKSUM')
+  const preview = await c.admin('workspacePreview', { project: file })
+  assert.equal(preview.manifest.totals.units, 12)
+  assert.equal(c.docs().size, 0)
+  const first = (await c.admin('workspaceInstall', { project: file })).workspace
+  assert.ok(first.undo)
+  assert.equal(first.grants.length, 0)
+  assert.equal((await c.admin('workspaceUndo', { key: first.undo })).workspace.installed, false)
+  await c.admin('workspaceInstall', { project: file })
+  await c.enroll('helper', '领队')
+  await c.grant('helper', 'worker', '领队')
+  assert.equal((await c.send('admin', 'workspaceUndo', { key: first.undo })).code, 'STALE')
+  const w = (await c.ok('helper', 'workspaceView')).workspace
+  const claimed = await c.ok('helper', 'workspaceAct', act(w, { type: 'claim', id: 1 }))
+  const pending = (
+    await c.admin('workspacePause', { revision: claimed.workspace.revision, to: 'offline' })
+  ).workspace.pending
+  assert.equal((await c.send('helper', 'workspaceView')).code, 'FORBIDDEN')
+  assert.equal(
+    (await c.send('admin', 'workspaceGrant', { userId: who('helper'), area: '北组', batchId: 1 })).code,
+    'FROZEN',
+  )
+  const off = (await c.admin('workspaceTransfer')).project
+  assert.deepEqual((await c.admin('workspaceTransfer')).project, off)
+  const incoming = transfer.receive(transfer.read(off, sha256), 'offline')
+  const delivered = change(
+    incoming.project,
+    { type: 'progress', batchId: 1, id: 1, stage: 'done', confirmedBy: '陪同', note: '到场' },
+    ctx,
+  )
+  const next = pack(delivered, off.history, 'offline', 'wechat')
+  const wrong = pack(delivered, [], 'offline', 'wechat')
+  assert.equal((await c.send('admin', 'workspaceInstall', { project: wrong })).code, 'BRANCH')
+  assert.equal((await c.send('admin', 'workspaceResume', { id: 'other' })).code, 'STALE')
+  const ret = (await c.admin('workspaceInstall', { project: next })).workspace
+  assert.equal(ret.batches[0].done, 1)
+  assert.deepEqual((await c.admin('workspaceUndo', { key: ret.undo })).workspace.pending, pending)
+  await c.admin('workspaceInstall', { project: next })
+  await c.admin('workspacePause', { revision: delivered.revision, to: 'web' })
+  const returned = (await c.admin('workspaceTransfer')).project
+  const received = owner({ op: 'install', data: returned }).view
+  assert.equal(received.travel.trail.length, 4)
+  assert.deepEqual(received.project, delivered)
+  assert.deepEqual(received.links, [])
+  assert.throws(
+    () => db.operate(link, { op: 'view' }),
+    (e) => e.code === 'AUTH',
+  )
+  for (const secret of [key, link, who('helper'), who('admin'), first.undo])
+    assert.equal(JSON.stringify(returned).includes(secret), false)
+})
+test('shards over 800 KiB commit atomically, survive a separate membership change and shrink after undo', async () => {
+  const c = cloud()
+  const project = sample(1250)
+  assert.ok(sizeOf(project) > MAX_BYTES && sizeOf(project) < PROJECT_LIMIT)
+  const packet = pack(project, [], 'offline', 'wechat')
+  c.fail('project_live_1')
+  const fail = await c.send('admin', 'workspaceInstall', { project: packet })
+  assert.equal(fail.code, 'STORAGE')
+  assert.equal(c.docs().size, 0)
+  assert.doesNotMatch(fail.message, /private/)
+  c.fail('')
+  const result = await c.admin('workspaceInstall', { project: packet })
+  assert.ok(result.workspace.storage.projectKiB > 800)
+  assert.ok(result.workspace.storage.usedKiB < 800)
+  assert.ok(c.docs().size >= 3)
+  await c.admin('workspaceUndo', { key: result.workspace.undo })
+  assert.deepEqual(Array.from(c.docs().keys()), ['deployment'])
+  await c.admin('workspaceInstall', { project: packet })
+  await c.enroll('helper', '夏青')
+  await c.grant('helper', 'worker', '夏青')
+  const before = await c.ok('helper', 'workspaceView')
+  assert.equal(before.workspace.total, 1250)
+  assert.equal(JSON.stringify(before.workspace).includes('林间家庭'), false)
+  const saved = c.docs().get('project_live_1')
+  c.docs().delete('project_live_1')
+  assert.equal((await c.send('admin', 'workspaceExport')).code, 'STORAGE')
+  c.docs().set('project_live_1', { ...saved, content: saved.content.slice(4) })
+  assert.equal((await c.send('helper', 'workspaceView')).code, 'STORAGE')
+  c.docs().set('project_live_1', saved)
+  const claim = act(before.workspace, { type: 'claim', id: 1 })
+  c.fail('deployment')
+  assert.equal((await c.send('helper', 'workspaceAct', claim)).code, 'STORAGE')
+  c.fail('')
+  assert.deepEqual((await c.admin('workspaceExport')).project, project)
+  const claimed = await c.ok('helper', 'workspaceAct', claim)
+  assert.equal(claimed.workspace.rows[0].reference, '林间家庭1')
+  await c.admin('workspacePause', { revision: project.revision + 1, to: 'offline' })
+  const file = (await c.admin('workspaceTransfer')).project
+  const returned = pack(file.project, file.history, 'offline', 'wechat')
+  const install = await c.admin('workspaceInstall', { project: returned })
+  assert.ok(c.docs().has('project_undo_0'))
+  await c.admin('workspaceUndo', { key: install.workspace.undo })
+  assert.ok(!c.docs().has('project_undo_0'))
+  assert.deepEqual((await c.admin('workspaceExport')).project, file.project)
+  const tooLarge = copy(project)
+  tooLarge.batches.push({ ...copy(tooLarge.batches[0]), id: 2 })
+  while (sizeOf(tooLarge) <= PROJECT_LIMIT)
+    tooLarge.batches.push({ ...copy(tooLarge.batches[0]), id: tooLarge.batches.length + 1 })
+  const empty = cloud()
+  for (const type of ['workspacePreview', 'workspaceInstall'])
+    assert.equal((await empty.send('admin', type, { project: tooLarge })).code, 'LIMIT')
+  assert.equal(empty.docs().size, 0)
+  // Refuse the handoff on the source, before its team loses access.
+  const key = random()
+  const web = store(':memory:', key, () => NOW)
+  try {
+    web.operate(key, { op: 'install', data: tooLarge })
+    const observer = web.operate(key, {
+      op: 'issue',
+      data: { role: 'observer', batchId: 1, actor: '汇总', hours: 1 },
+    }).result.secret
+    assert.throws(
+      () => web.operate(key, { op: 'pause', revision: tooLarge.revision, data: { to: 'wechat' } }),
+      { code: 'LIMIT' },
+    )
+    assert.equal(web.operate(key, { op: 'view' }).view.travel.pending, null)
+    assert.equal(web.operate(observer, { op: 'view' }).view.role, 'observer')
+  } finally {
+    web.close()
+  }
+})
+test('only the WeChat project admin can find orphaned work and transfer it to a current group member', async () => {
+  const c = cloud()
+  await c.admin('workspaceInstall', { project: sample() })
+  for (const id of ['one', 'two']) {
+    await c.enroll(id, id)
+    await c.grant(id, 'worker', id)
+  }
+  const w = (await c.ok('one', 'workspaceView')).workspace
+  const { workspace } = await c.ok('one', 'workspaceAct', act(w, { type: 'claim', id: 1 }))
+  await c.admin('workspaceGrant', { userId: who('one'), area: '' })
+  const jobs = (await c.admin('workspaceDispatch', { batchId: 1 })).dispatch.jobs
+  const orphan = jobs.find((g) => g.from === 'one')
+  assert.equal(orphan.covered, false)
+  const to = { revision: workspace.revision, batchId: 1, from: 'one', area: '北组', owner: 'two' }
+  assert.equal((await c.send('two', 'workspaceDispatch', { batchId: 1 })).code, 'FORBIDDEN')
+  assert.equal((await c.send('two', 'workspaceHandover', to)).code, 'FORBIDDEN')
+  assert.equal((await c.send('admin', 'workspaceHandover', { ...to, owner: 'missing' })).code, 'AREA')
+  await c.admin('workspaceHandover', to)
+  assert.ok((await c.ok('two', 'workspaceView')).workspace.rows.find((r) => r.id === 1).mine)
+  assert.equal((await c.send('admin', 'workspaceHandover', to)).code, 'STALE')
+})

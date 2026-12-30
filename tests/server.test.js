@@ -136,9 +136,22 @@ test('HTTP service rejects untrusted host and origin, keeps credentials out of r
   assert.equal(response.headers['cache-control'], 'no-store')
   assert.equal(JSON.stringify(response).includes(key), false)
   const invite = (await call(key, issue('intake', '入口'))).result.secret
-  const replies = await Promise.all(['one', 'two'].map((id) => call(invite, submit('request-' + id))))
-  assert.equal(replies.filter((x) => x.result.waiting === false).length, 1)
-  assert.equal(replies.filter((x) => x.result.waiting === true).length, 1)
+  // Simulate 24 people submitting at the same instant, each retried once.
+  const entries = Array.from({ length: 24 }, (_, id) => {
+    const entry = submit('request-' + id)
+    entry.data.values.reference = '家庭' + id
+    return entry
+  })
+  const replies = await Promise.all([...entries, ...entries].map((body) => call(invite, body)))
+  assert.ok(replies.every((reply) => reply.status === 200))
+  const committed = replies.filter((x) => !x.result.replayed)
+  assert.equal(committed.length, entries.length)
+  assert.equal(committed.filter((x) => x.result.waiting === false).length, 1)
+  assert.equal(committed.filter((x) => x.result.waiting === true).length, entries.length - 1)
+  assert.equal(new Set(replies.map((x) => x.result.code)).size, entries.length)
+  const report = inspect((await call(key, { op: 'view' })).view.project.batches[0])
+  assert.equal(report.ready.length, 1)
+  assert.equal(report.waiting.length, entries.length - 1)
 })
 
 test('the immediate preview can only read the public launcher and never accepts writes', async (t) => {

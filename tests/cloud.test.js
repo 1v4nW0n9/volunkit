@@ -327,13 +327,14 @@ test('500-row handoff keeps the active queue and exceptions through SQLite, WeCh
   const userId = (await send('staff', 'apply', { name: '轮值' })).view.me.id
   await send('operator', 'member', { userId, status: 'active', roles: [], qualifications: {} })
   assert.equal((await cloud.call('staff', { type: 'workspaceView' })).code, 'FORBIDDEN')
-  await send('operator', 'workspaceGrant', { userId, ...assignment })
+  await send('operator', 'workspaceGrant', { userId, bind: true, ...assignment })
   const w = (await send('staff', 'workspaceView')).workspace
   assert.equal(w.rows.length, 50)
   assert.equal(w.rows.filter((r) => r.reference).length, 1)
   assert.equal(w.rows[0].note, '暂时未领取')
   assert.equal(w.rows[0].notify, '联络1')
   await send('staff', 'workspaceAct', {
+    epoch: w.epoch,
     revision: w.revision,
     operation: { type: 'progress', stage: 'done', id: 1, confirmedBy: '确认1' },
   })

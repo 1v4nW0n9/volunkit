@@ -1,3 +1,4 @@
+const { readOnly } = require('../core/operations')
 const { present, palette, createForm } = require('./present')
 
 function connect(site) {
@@ -5,7 +6,7 @@ function connect(site) {
   return {
     async call(input) {
       const data = { ...input }
-      if (!['view', 'report', 'projectExport', 'workspaceView', 'workspaceExport'].includes(data.type)) {
+      if (!readOnly(data.type)) {
         data.requestId = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 13)
       }
       // Only retry a transport failure. A domain rejection is a valid response.

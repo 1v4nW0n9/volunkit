@@ -1,8 +1,87 @@
-const { ensure, keys } = require('../validate')
+const { ensure, keys, object, oneOf } = require('../validate')
 const { inWindow } = require('../service')
-const { forms, table, timestamp, status } = require('./plan')
+const { defaults, forms, table, timestamp, status } = require('./plan')
 const { inspect } = require('./inspect')
 const { change, batchOf } = require('./project')
+const { ledger } = require('./shifts')
+
+const roles = {
+  worker: '分组执行人',
+  intake: '自主登记',
+  desk: '登记值班员',
+  planner: '排班员',
+  reviewer: '工时核定人',
+  observer: '进度观察员',
+}
+const permissions = {
+  worker: '可认领本组任务，查看并更新本人任务。不能改写已完成的交付。',
+  intake: '仅可在开放时间提交需求，无法读取名单。可向服务对象分发。',
+  desk: '管理本批需求、名册匹配与任务，可查看需求明细。不能更改规则或重置已完成任务。',
+  planner: '管理本批志愿者、资质、排班和签到。不能核定工时。',
+  reviewer: '仅查看本批已签到的人次并核定工时，无法撤回或自行核定。',
+  observer: '仅查看本批汇总数字，无法查看名单、地址或提交变更。',
+}
+function grantScope(project, role, batchId, area) {
+  oneOf(role, Object.keys(roles), '入口权限')
+  const batch = batchOf(project, batchId)
+  if (role === 'worker') ensure(summary(project, batch).areas.includes(area), 'AREA', '请选择现有分组')
+  if (role === 'planner' || role === 'reviewer')
+    ensure(batch.plan.shifts && (role === 'planner' || batch.plan.hours), 'MODULE', '本批未启用相应模块')
+  return { role, batchId, projectId: project.id, area: role === 'worker' ? area : '' }
+}
+
+// A projection is not a restorable project. Never pass through project-wide
+// history, legacy records or other batches. Keep previews on the same reducer.
+function projection(p, b, role) {
+  const desk = role === 'desk'
+  const { id, team, teamKey, title, color, revision } = p
+  const { form, role: position, areaLabel } = b.plan
+  const plan = desk
+    ? { ...b.plan, shifts: false, hours: false }
+    : { ...defaults(form), role: position, areaLabel, hours: false }
+  const batch = {
+    id: b.id,
+    name: b.name,
+    plan,
+    demands: desk ? b.demands : [],
+    order: desk ? b.order : null,
+    volunteers: desk ? [] : b.volunteers,
+    shifts: desk
+      ? []
+      : b.shifts.map((s) => ({
+          ...s,
+          slots: s.slots.map(({ person, checkedAt }) => ({
+            person,
+            checkedAt,
+            minutes: null,
+            by: '',
+            at: null,
+          })),
+        })),
+    hours: [],
+  }
+  return { id, team, teamKey, title, color, revision, batches: [batch], audit: [], legacyEvents: [] }
+}
+function reviewRows(batch, attendance = false) {
+  const rows = []
+  for (const shift of batch.shifts)
+    for (const slot of shift.slots) {
+      if (!attendance && !slot.checkedAt) continue
+      const { name, code } = batch.volunteers[slot.person - 1].values
+      rows.push({
+        shiftId: shift.id,
+        role: shift.role,
+        start: shift.start,
+        maximum: shift.minutes,
+        person: slot.person,
+        name,
+        code,
+        checkedAt: slot.checkedAt,
+        minutes: attendance ? null : slot.minutes,
+      })
+    }
+  return rows.sort((a, b) => Number(a.minutes !== null) - Number(b.minutes !== null))
+}
 
 function open(batch, now) {
   return !batch.order && inWindow(now, timestamp(batch.plan.from), timestamp(batch.plan.until))
@@ -22,13 +101,22 @@ function summary(project, batch) {
     issues: report.issues.length,
     waiting: report.waiting.length,
     done: report.done,
-    areas: report.areas.map((a) => a.name),
+    areas: Array.from(
+      new Set([...batch.plan.areas.map((a) => a.name), ...report.areas.map((a) => a.name)]),
+    ),
   }
 }
 // The server owns the grant. Trust no user-supplied team, area, identity or time.
 function scope(project, grant) {
   ensure(project && project.id === grant.projectId, 'ACCESS', '项目已切换，请重新领取入口')
-  return batchOf(project, grant.batchId)
+  const batch = batchOf(project, grant.batchId)
+  if (grant.role === 'planner' || grant.role === 'reviewer')
+    ensure(
+      batch.plan.shifts && (grant.role === 'planner' || batch.plan.hours),
+      'ACCESS',
+      '相应模块已停用',
+    )
+  return batch
 }
 function scopedView(project, grant, now) {
   const batch = scope(project, grant),
@@ -44,6 +132,17 @@ function scopedView(project, grant, now) {
     areaLabel: plan.areaLabel,
     unit: forms[plan.form].unit,
   }
+  if (grant.role === 'observer') {
+    const { ready, units, issues, waiting, done } = summary(project, batch)
+    return {
+      ...head,
+      actor: grant.actor,
+      totals: { ready, units, issues, waiting, done, minutes: ledger(batch).minutes },
+    }
+  }
+  if (grant.role === 'reviewer') return { ...head, actor: grant.actor, rows: reviewRows(batch) }
+  if (grant.role === 'desk' || grant.role === 'planner')
+    return { ...head, actor: grant.actor, project: projection(project, batch, grant.role) }
   if (grant.role === 'intake') {
     const { code, ...fields } = table(plan, 'demands').fields
     return {
@@ -92,9 +191,34 @@ function scopedView(project, grant, now) {
   return { ...head, area: grant.area, actor: grant.actor, rows }
 }
 function scopedChange(project, grant, input, ctx) {
+  object(input, '操作内容')
   const batch = scope(project, grant)
   const actor = { ...ctx, actor: grant.actor }
   const batchId = batch.id
+  if (['desk', 'planner', 'reviewer'].includes(grant.role)) {
+    ensure(input.batchId === batchId, 'ACCESS', '没有该批次的权限')
+    const tableOp = ['import', 'add', 'edit', 'exclude', 'restore'].includes(input.type)
+    if (grant.role === 'desk') {
+      const task = ['assign', 'assignArea', 'progress'].includes(input.type)
+      ensure((tableOp && input.kind === 'demands') || task, 'ACCESS', '仅可处理本批需求和任务')
+      ensure(!input.correct, 'ACCESS', '请联系管理员更正已分配或完成的任务')
+      if (input.type === 'exclude')
+        ensure(!batch.demands.find((row) => row.id === input.id)?.task.owner, 'ACCESS', '请先解除指派')
+    } else if (grant.role === 'planner') {
+      ensure(
+        (tableOp && input.kind === 'volunteers') ||
+          ['addShift', 'editShift', 'assignShift', 'removeShift', 'schedule', 'checkin'].includes(
+            input.type,
+          ),
+        'ACCESS',
+        '仅可排班和登记签到',
+      )
+    } else {
+      ensure(input.type === 'approve', 'ACCESS', '仅可核定工时')
+      keys(input, ['batchId', 'type', 'shiftId', 'person', 'minutes'], '工时核定')
+    }
+    return { project: change(project, input, actor), result: {} }
+  }
   if (grant.role === 'intake') {
     keys(input, ['type', 'values'], '自主登记')
     ensure(input.type === 'submit', 'ACCESS', '仅可自主登记')
@@ -131,4 +255,4 @@ function scopedChange(project, grant, input, ctx) {
     ensure(['active', 'done', 'issue'].includes(input.stage), 'ACCESS', '请联系负责人更正进度')
   return { project: change(project, { ...input, batchId }, actor), result: {} }
 }
-module.exports = { open, summary, scopedView, scopedChange }
+module.exports = { open, summary, roles, permissions, grantScope, reviewRows, scopedView, scopedChange }

@@ -171,7 +171,7 @@ function project(state, ctx, token) {
     unread: messages.filter((m) => !m.read).length,
     totalMinutes: records.reduce((sum, row) => sum + row.minutes, 0),
     canCreate: r.hasRole(user, 'owner'),
-    canWork: user.admin || !!grantFor(state, user)?.enabled,
+    canWork: user.admin || !!grantFor(state, user, ctx.now)?.enabled,
     canApply: ['visitor', 'declined'].includes(user.status),
   }
   if (user.admin) result.members = state.members

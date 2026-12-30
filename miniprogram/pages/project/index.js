@@ -1,28 +1,120 @@
 const { ask, input, pageBase, exportProject } = require('../../ui')
 const app = getApp()
+const modes = { web: '在线协作', offline: '离线工作台', wechat: '微信小程序' }
+const local = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ')
 Page({
   ...pageBase(),
+  onHide() {
+    this.stopSync()
+  },
+  onUnload() {
+    this.stopSync()
+    this.pendingFile = null
+  },
+  stopSync() {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+    this.setData({ sync: false })
+  },
+  toggleSync() {
+    if (this.timer) return this.stopSync()
+    this.setData({ sync: true })
+    this.timer = setInterval(() => {
+      if (!this.sending) this.refresh()
+    }, 15000)
+  },
   async send(cmd) {
     const reply = await app.run(this, cmd)
     if (!reply?.workspace) {
-      if (!this.sending) this.setData({ workspace: null, error: '请下拉刷新核对当前权限与任务进度' })
+      if (!this.sending) {
+        this.stopSync()
+        this.setData({
+          workspace: null,
+          batch: null,
+          member: null,
+          area: '',
+          preview: null,
+          dispatch: null,
+          error: '请下拉刷新核对当前权限与任务进度',
+        })
+        this.pendingFile = null
+      }
       return
     }
     const workspace = reply.workspace
+    if (workspace.grants)
+      for (const g of workspace.grants) g.until = g.expires ? local(g.expires) : '未设期限'
+    if (workspace.events) for (const e of workspace.events) e.time = local(e.at)
+    if (workspace.rows) for (const r of workspace.rows) if (r.checkedAt) r.time = local(r.checkedAt)
+    if (workspace.pending) workspace.pending.label = modes[workspace.pending.to]
+    this.pendingFile = null
     const index = Math.max(0, workspace.batches?.findIndex((b) => b.id === this.data.batch?.id) || 0)
     this.setData({
       workspace,
       error: '',
+      preview: null,
+      dispatch: null,
+      permission: workspace.permissions?.[0] || null,
+      hours: '168',
+      until: workspace.expires ? local(workspace.expires) : '',
       batch: workspace.batches?.[index] || null,
       area: '',
       member: null,
     })
+    return workspace
   },
   refresh() {
-    return this.send({ type: 'workspaceView' })
+    return this.send({ type: 'workspaceView', page: this.data.workspace?.page || 0 })
+  },
+  flip(e) {
+    return this.send({
+      type: 'workspaceView',
+      page: this.data.workspace.page + Number(e.currentTarget.dataset.delta),
+    })
   },
   pickBatch(e) {
-    this.setData({ batch: this.data.workspace.batches[Number(e.detail.value)], area: '' })
+    this.setData({
+      batch: this.data.workspace.batches[Number(e.detail.value)],
+      area: '',
+      dispatch: null,
+    })
+  },
+  async showJobs(e) {
+    const batchId = this.data.batch.id
+    const page = Number(e.currentTarget.dataset.page || 0)
+    const reply = await app.run(this, { type: 'workspaceDispatch', batchId, page })
+    if (reply?.dispatch && this.data.batch?.id === batchId) this.setData({ dispatch: reply.dispatch })
+  },
+  async handover(e) {
+    const { dispatch, workspace } = this.data
+    const { area, from, count } = dispatch.jobs[Number(e.currentTarget.dataset.index)]
+    const owner = await input(
+      '接班人代号',
+      from ? '本组执行人，留空开放认领' : '请填本组已授权的执行人代号',
+    )
+    if (owner === null || (!from && !owner)) return
+    if (
+      await ask(
+        '交接未完成任务',
+        area +
+          ' · ' +
+          (from || '待认领') +
+          ' · ' +
+          count +
+          ' 条交给' +
+          (owner || '本组认领') +
+          '。保留现有进度和说明，不改变权限。',
+      )
+    )
+      return this.send({
+        type: 'workspaceHandover',
+        accessVersion: workspace.accessVersion,
+        revision: dispatch.revision,
+        batchId: dispatch.batchId,
+        area,
+        from,
+        owner,
+      })
   },
   pickMember(e) {
     this.setData({ member: this.data.workspace.members[Number(e.detail.value)] })
@@ -30,15 +122,22 @@ Page({
   pickArea(e) {
     this.setData({ area: this.data.batch.areas[Number(e.detail.value)] })
   },
+  pickPermission(e) {
+    this.setData({ permission: this.data.workspace.permissions[Number(e.detail.value)] })
+  },
+  duration(e) {
+    this.setData({ hours: e.detail.value })
+  },
   async grant() {
-    const { member, batch, area } = this.data
-    if (!member || !batch || !area) return
+    const { member, batch, permission, workspace } = this.data
+    const worker = permission.id === 'worker'
+    const area = worker ? this.data.area : ''
+    const hours = Number(this.data.hours)
+    if (!member || !batch || (worker && !area)) return
+    if (!Number.isInteger(hours) || hours < 1 || hours > 8760)
+      return app.error(this, '有效小时应为 1 到 8760 的整数')
     const prior = this.data.workspace.grants.find((g) => g.userId === member.id)
-    const actor = await input(
-      '接续已有任务',
-      '可填原项目的执行人代号，留空自动分配',
-      prior ? prior.actor : '',
-    )
+    const actor = await input('设置经手人代号', '可填原项目代号，留空自动分配', prior ? prior.actor : '')
     if (actor === null) return
     if (
       await ask(
@@ -47,29 +146,97 @@ Page({
           ' · ' +
           batch.name +
           ' · ' +
+          permission.name +
+          ' ' +
           area +
-          '。将替换原权限，并允许查看本组指派给该代号的任务。',
+          ' · ' +
+          hours +
+          ' 小时。将替换原权限。请确认本人身份' +
+          (worker ? '，接续该代号在本组的任务。' : '。'),
       )
     )
-      return this.send({ type: 'workspaceGrant', userId: member.id, batchId: batch.id, area, actor })
+      return this.send({
+        type: 'workspaceGrant',
+        accessVersion: workspace.accessVersion,
+        userId: member.id,
+        batchId: batch.id,
+        area,
+        actor,
+        role: permission.id,
+        hours,
+        bind: true,
+      })
   },
   async revoke(e) {
+    const { accessVersion } = this.data.workspace
     if (await ask('撤销权限', '已完成的记录会保留。'))
-      return this.send({ type: 'workspaceGrant', userId: e.currentTarget.dataset.id, area: '' })
+      return this.send({
+        type: 'workspaceGrant',
+        userId: e.currentTarget.dataset.id,
+        area: '',
+        accessVersion,
+      })
   },
   async install(project) {
-    if (!project || project.format !== 'volunkit-project-1')
+    if (!project || !['volunkit-project-1', 'volunkit-transfer-1'].includes(project.format))
       return app.error(this, '请先用离线工具升级为项目交接文件')
+    this.cancelPreview()
+    const result = await app.run(this, { type: 'workspacePreview', project })
+    if (!result?.manifest) return
+    this.pendingFile = project
+    const { manifest, last, previous } = result
+    this.setData({
+      preview: {
+        ...manifest,
+        previous: previous ? { revision: previous.revision, ...previous.totals } : null,
+        from: last ? modes[last.from] : '项目备份',
+        idCode: last?.id || '',
+        hash: last ? project.sha256 : '',
+      },
+    })
+  },
+  cancelPreview() {
+    this.pendingFile = null
+    this.setData({ preview: null })
+  },
+  async receive() {
+    const project = this.pendingFile
     if (
-      await ask(
-        '导入同一团队的项目',
-        String(project.title) +
-          ' · 第 ' +
-          project.revision +
-          ' 版。先停止原端写入并保留备份，迁入后需重新授权。',
-      )
+      project &&
+      (await ask(
+        '确认接收',
+        '已核对交接人、项目编号和各批次总数，原端已停写并留有备份。迁入后需重新授权。',
+      ))
     )
       return this.send({ type: 'workspaceInstall', project })
+  },
+  async undo() {
+    const key = this.data.workspace.undo
+    if (
+      key &&
+      (await ask('撤回迁入', '请确认原文件仍可用。将退回到迁入前的空实例或暂停状态，旧权限不会恢复。'))
+    )
+      return this.send({ type: 'workspaceUndo', key })
+  },
+  async pause(e) {
+    const to = e.currentTarget.dataset.to
+    const revision = this.data.batch.revision
+    const { accessVersion } = this.data.workspace
+    if (await ask('迁往' + modes[to], '请先备份。暂停后全部项目授权失效，请通知原端成员停止录入。'))
+      return this.send({ type: 'workspacePause', revision, to, accessVersion })
+  },
+  async resume() {
+    const id = this.data.workspace.pending.id
+    if (
+      await ask(
+        '取消迁出',
+        '仅限目标端尚未启用或已撤回，旧文件已收回。若有新记录，请改用接回项目。恢复后请重新授权。',
+      )
+    )
+      return this.send({ type: 'workspaceResume', id })
+  },
+  transfer() {
+    return exportProject(this, { type: 'workspaceTransfer' })
   },
   chooseFile() {
     if (!wx.chooseMessageFile) return app.error(this, '请升级微信或使用支持文件选择的设备')
@@ -79,7 +246,8 @@ Page({
       extension: ['json'],
       success: (res) => {
         const file = res.tempFiles[0]
-        if (!file || file.size > 800 * 1024) return app.error(this, '超过微信试点容量，请继续使用网页版')
+        if (!file || file.size > (2048 + 64) * 1024)
+          return app.error(this, '超过微信项目试点容量，请继续使用网页版')
         wx.getFileSystemManager().readFile({
           filePath: file.path,
           encoding: 'utf8',
@@ -97,6 +265,31 @@ Page({
   },
   backup() {
     return exportProject(this, { type: 'workspaceExport' })
+  },
+  async attendance(e) {
+    const w = this.data.workspace
+    const r = w.rows[Number(e.currentTarget.dataset.index)]
+    if (!r) return
+    const approve = w.role === 'reviewer'
+    const operation = { type: approve ? 'approve' : 'checkin', person: r.person, shiftId: r.shiftId }
+    if (approve) {
+      const minutes = await input('核定服务分钟', '最多 ' + r.maximum + ' 分钟', String(r.maximum))
+      if (minutes === null) return
+      operation.minutes = Number(minutes)
+    }
+    if (
+      await ask(
+        approve ? '确认核定' : '确认签到',
+        r.name + ' · ' + r.role + ' · ' + r.start + (approve ? ' · ' + operation.minutes + ' 分钟' : ''),
+      )
+    )
+      return this.send({
+        type: 'workspaceAct',
+        revision: w.revision,
+        epoch: w.epoch,
+        page: w.page,
+        operation,
+      })
   },
   async task(e) {
     const { id, stage } = e.currentTarget.dataset
@@ -117,6 +310,12 @@ Page({
       done: '已与服务对象确认完成',
     }[stage]
     if (await ask(action, workspace.area + ' · ' + row.resource + ' × ' + row.units))
-      return this.send({ type: 'workspaceAct', revision: workspace.revision, operation })
+      return this.send({
+        type: 'workspaceAct',
+        revision: workspace.revision,
+        epoch: workspace.epoch,
+        page: workspace.page,
+        operation,
+      })
   },
 })
