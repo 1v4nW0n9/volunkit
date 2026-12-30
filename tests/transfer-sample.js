@@ -56,4 +56,41 @@ const sample = (count = 4) => {
     p = change(p, { ...entry, batchId: 1 }, ctx)
   return p
 }
-module.exports = { sample }
+function supply(form = 'materials') {
+  const { team } = config
+  const base = create(
+    {
+      id: 'supply_test',
+      name: '第一批',
+      team: team.brand.team,
+      teamKey: team.key,
+      color: team.theme.primary,
+      title: '演练',
+      plan: plan(form),
+    },
+    ctx,
+  )
+  return change(
+    base,
+    {
+      type: 'import',
+      batchId: 1,
+      kind: 'demands',
+      rows: [
+        {
+          values: {
+            code: 'R01',
+            reference: '9-701',
+            area: '7栋',
+            resource: '水',
+            quantity: '100',
+            notify: '通知甲',
+            confirmer: '服务对象乙',
+          },
+        },
+      ],
+    },
+    ctx,
+  )
+}
+module.exports = { sample, supply }

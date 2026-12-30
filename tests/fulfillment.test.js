@@ -1,14 +1,13 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { create, change } = require('../core/work/project')
-const { defaults } = require('../core/work/plan')
+const { change } = require('../core/work/project')
+const { supply: setup } = require('./transfer-sample')
 const { inspect } = require('../core/work/inspect')
 const { scopedChange, scopedView } = require('../core/work/access')
 const { restore } = require('../core/work/portable')
 const { loads } = require('../core/work/dispatch')
 const { NOW, fixture } = require('./fixture')
 const { copy } = require('../core/validate')
-const team = require('../examples/team.json')
 
 const ctx = { actor: '值班员', now: NOW }
 const act = (p, type, data = {}, actor = ctx.actor) =>
@@ -18,36 +17,6 @@ const raw = (p) => batch(p).demands[0]
 const report = (p) => inspect(batch(p))
 const row = (p) => report(p).ready[0]
 const deny = (fn, code) => assert.throws(fn, { code })
-function setup(form = 'materials') {
-  const base = create(
-    {
-      id: 'supply_test',
-      name: '第一批',
-      team: team.brand.team,
-      teamKey: team.key,
-      color: team.theme.primary,
-      title: '演练',
-      plan: defaults(form),
-    },
-    ctx,
-  )
-  return act(base, 'import', {
-    kind: 'demands',
-    rows: [
-      {
-        values: {
-          code: 'R01',
-          reference: '9-701',
-          area: '7栋',
-          resource: '水',
-          quantity: '100',
-          notify: '通知甲',
-          confirmer: '服务对象乙',
-        },
-      },
-    ],
-  })
-}
 function partial() {
   const p = act(setup(), 'pledge', { quantity: 60 }, '甲')
   const both = act(p, 'pledge', { quantity: 40 }, '乙')

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { NOW } = require('./fixture')
 const { copy } = require('../core/validate')
 const { change } = require('../core/work/project')
-const { sample } = require('./transfer-sample')
+const { sample, supply } = require('./transfer-sample')
 const transfer = require('../core/work/transfer')
 const { store, random } = require('../server/store')
 const { MAX_BYTES, PROJECT_LIMIT } = require('../cloudfunctions/volunkit/service')
@@ -555,4 +555,97 @@ test('settling another service record changes only the tail shard and keeps newe
   // Older shards stored records in the original in-memory order.
   delete next.records.oldestFirst
   assert.deepEqual((await expand(tx, appId, snapshot(next))).records, loaded.records.slice().reverse())
+})
+test('split delivery stays open through SQLite → WeChat → offline → SQLite, including reimport and fresh grants', async (t) => {
+  const key = random()
+  const db = store(':memory:', key, () => NOW)
+  t.after(() => db.close())
+  const owner = (body) => db.operate(key, body)
+  const project = supply()
+  owner({ op: 'install', data: project })
+  const access = (actor) =>
+    owner({
+      op: 'issue',
+      data: { actor, role: 'worker', batchId: 1, area: '7号楼', hours: 6 },
+    }).result.secret
+  const a = access('甲'),
+    b = access('乙')
+  let revision = project.revision
+  const apply = (credential, data) =>
+    db.operate(credential, { op: 'apply', revision, data, requestId: random() })
+  for (const [worker, operation] of [
+    [a, { type: 'pledge', quantity: 60 }],
+    [b, { type: 'pledge', quantity: 40 }],
+    [a, { type: 'ship', quantity: 40, to: '丙' }],
+  ]) {
+    const next = apply(worker, { id: 1, ...operation })
+    assert.equal(next.view.revision, ++revision)
+  }
+  const shipment = revision
+  const repeat = {
+    type: 'import',
+    batchId: 1,
+    kind: 'demands',
+    rows: [{ values: project.batches[0].demands[0].values }],
+  }
+  assert.equal(apply(key, repeat).result.noChange, true)
+  owner({ op: 'pause', revision, data: { to: 'wechat' } })
+  const file = owner({ op: 'download' }).result.file
+  const c = cloud()
+  const preview = (await c.admin('workspacePreview', { project: file })).manifest
+  assert.equal(preview.totals.split.inTransit, 40)
+  const first = (await c.admin('workspaceInstall', { project: file })).workspace
+  assert.deepEqual(first.grants, [])
+  await c.enroll('recipient', '领收人')
+  const grant = {
+    userId: who('recipient'),
+    role: 'worker',
+    batchId: 1,
+    actor: '丙',
+    area: '7号楼',
+    accessVersion: first.accessVersion,
+    revision,
+  }
+  assert.equal((await c.send('admin', 'workspaceGrant', grant)).code, 'BIND')
+  await c.admin('workspaceGrant', { ...grant, bind: true })
+  const w = (await c.ok('recipient', 'workspaceView')).workspace
+  assert.equal(w.rows[0].split.incoming[0].remaining, 40)
+  assert.doesNotMatch(JSON.stringify(w), /9-701|通知甲|服务对象乙/)
+  const receipt = act(w, { type: 'receive', id: 1, shipment, quantity: 35 }, { requestId: 'receive_35' })
+  const result = await c.ok('recipient', 'workspaceAct', receipt)
+  assert.equal(result.workspace.revision, ++revision)
+  assert.equal((await c.ok('recipient', 'workspaceAct', receipt)).replayed, true)
+  await c.admin('workspacePause', { revision, to: 'offline' })
+  const offline = (await c.admin('workspaceTransfer')).project
+  const incoming = transfer.receive(transfer.read(offline, sha256), 'offline')
+  const totals = {
+    target: 100,
+    pledged: 100,
+    unclaimed: 0,
+    unshipped: 60,
+    sent: 40,
+    inTransit: 5,
+    received: 35,
+    unreceived: 65,
+  }
+  assert.deepEqual(transfer.manifest(incoming.project).totals.split, totals)
+  const released = change(
+    incoming.project,
+    { type: 'withdraw', from: '甲', quantity: 20, id: 1, batchId: 1 },
+    ctx,
+  )
+  const returned = pack(released, offline.history, 'offline', 'web')
+  const received = owner({ op: 'install', data: returned }).view
+  assert.equal(received.travel.trail.length, 3)
+  assert.deepEqual(received.links, [])
+  for (const secret of [a, b]) assert.throws(() => db.operate(secret, { op: 'view' }), { code: 'AUTH' })
+  revision = received.project.revision
+  const check = apply(key, repeat)
+  assert.equal(check.result.noChange, true)
+  assert.deepEqual(check.view.project, released)
+  const summary = transfer.manifest(check.view.project).totals
+  assert.equal(summary.done, 0)
+  assert.deepEqual(summary.split, { ...totals, pledged: 80, unclaimed: 20, unshipped: 40 })
+  for (const secret of [key, a, b, who('recipient'), who('admin')])
+    assert.equal(JSON.stringify(returned).includes(secret), false)
 })
