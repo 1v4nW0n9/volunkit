@@ -19,6 +19,7 @@ const documents = [
   'docs/deploy.md',
   'docs/cloud-contract.md',
   'docs/review-04.md',
+  'docs/pilot-review.md',
   'tests/fixtures/compat/README.md',
   'docs/positions.md',
   'docs/reuse.md',
