@@ -54,18 +54,23 @@ function replay(state, ctx, cmd) {
 }
 function record(state, ctx, cmd, digest, result, extra = {}) {
   state.revision++
-  state.audit.push({
-    at: ctx.now,
-    revision: state.revision,
-    requestId: cmd.requestId,
-    actorId: ctx.actorId,
-    type: cmd.type,
-    target: cmd.eventId || null,
-    subject: cmd.userId || null,
-    digest,
-    result,
-    ...extra,
-  })
+  if (state.auditSummary)
+    state.auditSummary = { ...state.auditSummary, byType: { ...state.auditSummary.byType } }
+  state.audit = [
+    ...state.audit,
+    {
+      at: ctx.now,
+      revision: state.revision,
+      requestId: cmd.requestId,
+      actorId: ctx.actorId,
+      type: cmd.type,
+      target: cmd.eventId || null,
+      subject: cmd.userId || null,
+      digest,
+      result,
+      ...extra,
+    },
+  ]
   const cutoff = ctx.now - WINDOW_MS
   state.audit = state.audit.filter((item) => {
     if (!Number.isSafeInteger(item.at) || item.at >= cutoff) return true

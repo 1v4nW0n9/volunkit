@@ -114,8 +114,6 @@ function intake(batch, kind, cmd, revision, ctx) {
       'WINDOW',
       '尚未开放或已截止',
     )
-    const result = inspect(batch).lines[batch.demands.length - 1]
-    ensure(!result.errors.length, 'REVIEW', result.errors.join('、'))
   }
   return `${names[kind]} · ${sources[origin]} ${rows.length} 条，从第 ${first} 条起${origin === 'phone' ? '，已回读确认' : ''}`
 }
@@ -203,8 +201,7 @@ function allocate(batch, ctx) {
   return (batch.plan.strategy === 'priority' ? '按优先名册分配' : '完成一次抽签') + '，固定本批顺序'
 }
 
-function work(batch, cmd, revision, ctx) {
-  const report = inspect(batch)
+function work(batch, cmd, revision, ctx, report) {
   const handover = cmd.type === 'handover'
   const area = cmd.type === 'assignArea' || handover
   const targets = report.ready.filter((r) =>
@@ -257,7 +254,13 @@ function change(project, cmd, ctx) {
     message = '新增批次 ' + batch.id
   } else {
     const previous = batchOf(project, cmd.batchId)
-    batch = copy(previous)
+    const reportFor = ctx.reportFor || inspect
+    const task = ['assignArea', 'assign', 'claim', 'progress', 'handover'].includes(cmd.type)
+    // Task updates touch assignment/receipt and version only. The original
+    // validated roster, shift arrays and immutable demand fields stay shared.
+    batch = task
+      ? { ...previous, demands: previous.demands.map((r) => ({ ...r, task: { ...r.task } })) }
+      : copy(previous)
     // Local previews of scoped views may contain just batch 2 or 3.
     next.batches[next.batches.indexOf(previous)] = batch
     if (cmd.type === 'configure') {
@@ -289,19 +292,25 @@ function change(project, cmd, ctx) {
         ? intake(batch, kind, cmd, revision, ctx)
         : edit(batch, kind, cmd, revision)
     } else if (cmd.type === 'allocate') message = allocate(batch, ctx)
-    else if (['assignArea', 'assign', 'claim', 'progress', 'handover'].includes(cmd.type))
-      message = work(batch, cmd, revision, ctx)
+    else if (task) message = work(batch, cmd, revision, ctx, reportFor(previous))
     else message = schedule(batch, cmd, ctx)
     if (cmd.type === 'configure' || cmd.type === 'allocate') {
       // Reallocation or a change to the terms invalidates all older task views.
       for (const row of batch.demands) row.version = revision
     }
-    const report = inspect(batch)
-    protect(batch, report)
+    const report = reportFor(batch)
+    if (cmd.type === 'submit') {
+      const result = report.lines[report.lines.length - 1]
+      ensure(!result.errors.length, 'REVIEW', result.errors.join('、'))
+    }
+    const editingDemands =
+      cmd.kind === 'demands' &&
+      ['import', 'add', 'submit', 'edit', 'exclude', 'restore'].includes(cmd.type)
+    protect(batch, report, !task && !editingDemands)
     if (cmd.kind === 'demands' && ['edit', 'restore'].includes(cmd.type)) {
       const waiting = new Set(report.waiting.map((r) => r.id))
       const moved = waiting.size
-        ? inspect(previous).ready.filter((r) => r.source === 'self' && waiting.has(r.id))
+        ? reportFor(previous).ready.filter((r) => r.source === 'self' && waiting.has(r.id))
         : []
       if (moved.length) {
         ensure(
@@ -314,14 +323,15 @@ function change(project, cmd, ctx) {
     }
   }
   next.audit = [...project.audit, note(batch.id, ctx, message)]
-  return withinLimit(next)
+  return withinLimit(next, ctx.encoded)
 }
-function withinLimit(project) {
+function withinLimit(project, encoded) {
   const json = JSON.stringify(project)
   // Mini Program JS does not always have TextEncoder. Its tighter store has
   // a separate exact server-side byte count before commit.
   const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(json).length : json.length
   ensure(bytes <= MAX_BYTES, 'SIZE', '项目接近 16 MB，请归档后另开项目')
+  if (encoded) encoded(project, json)
   return project
 }
 module.exports = {

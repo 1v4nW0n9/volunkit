@@ -523,3 +523,55 @@ test('two administrators cannot apply an old form to a replacement at the same r
   assert.equal(view.batchId, 1)
   assert.equal(admin({ op: 'view' }).view.project.revision, rev)
 })
+test('two servers share committed revisions, send only changed rows to admins and fall back after a cutover', (t) => {
+  const { advance } = require('../core/work/delta')
+  const { owner, send, issue, admin, filename } = setup(t, true)
+  const key = issue('值守一组', 'worker')
+  const start = owner({ op: 'view' })
+  const base = start.view.project
+  const baseline = { id: base.id, revision: base.revision, cursor: start.cursor }
+  assert.ok(Object.isFrozen(base.batches[1].demands[0]))
+  denial(() => send(key, { op: 'view', baseline }), 'ACCESS')
+  send(key, apply(rev, { type: 'claim', id: 1 }))
+  const changed = owner({ op: 'view', baseline }).view
+  assert.ok(!changed.project)
+  assert.equal(changed.delta.audit.length, 1)
+  assert.equal(changed.delta.batches.length, 1)
+  assert.deepEqual(
+    changed.delta.batches[0].rows.map((r) => r.id),
+    [1],
+  )
+  assert.doesNotMatch(JSON.stringify(changed.delta), /机密|服务对象乙|旧工时/)
+  assert.deepEqual(advance(base, changed.delta), send(admin).view.project)
+  const add = apply(rev + 1, {
+    type: 'add',
+    batchId: 2,
+    kind: 'demands',
+    source: 'desk',
+    values: person('戊'),
+  })
+  const added = owner({ ...add, baseline })
+  assert.deepEqual(advance(base, added.view.delta), send(admin).view.project)
+  assert.equal(owner(add).result.replayed, true)
+  const batch = owner({
+    ...apply(rev + 2, { type: 'batch', name: '周三', plan: defaults('family') }),
+    baseline,
+  })
+  assert.deepEqual(advance(base, batch.view.delta), send(admin).view.project)
+  const before = send(admin)
+  const other = new DatabaseSync(filename)
+  other.exec(
+    "CREATE TRIGGER reject_receipt BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;",
+  )
+  assert.throws(
+    () => owner(apply(rev + 3, { type: 'assign', batchId: 2, id: 2, owner: '甲' })),
+    /fixture rollback/,
+  )
+  assert.deepEqual(owner({ op: 'view' }).view.project, before.view.project)
+  other.exec('DROP TRIGGER reject_receipt')
+  other.close()
+  owner({ op: 'pause', revision: rev + 3, data: { to: 'offline' } })
+  const response = owner({ op: 'view', baseline })
+  assert.deepEqual(response.view.project, before.view.project)
+  assert.ok(!response.view.delta)
+})

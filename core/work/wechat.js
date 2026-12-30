@@ -5,7 +5,7 @@ const { checkContext, userFor } = require('../engine')
 const { readOnly } = require('../operations')
 const { memberOf } = require('../rules')
 const { batchOf, change } = require('./project')
-const { inspect } = require('./inspect')
+const { inspect, reports } = require('./inspect')
 const { loads, authorizeHandover } = require('./dispatch')
 const { normalize, sameArea } = require('./plan')
 const { restore } = require('./portable')
@@ -43,7 +43,7 @@ function describe(state, ctx, user, page = 0) {
       accessVersion: w?.accessVersion || 0,
       teamKey: state.teamKey,
       installed: !!w,
-      batches: w ? w.project.batches.map((b) => summary(w.project, b)) : [],
+      batches: w ? w.project.batches.map((b) => summary(w.project, b, ctx.reportFor)) : [],
       members: state.members
         .filter((m) => m.status === 'active')
         .map((m) => ({ id: m.id, name: m.name })),
@@ -84,7 +84,7 @@ function describe(state, ctx, user, page = 0) {
       actor: grant.actor,
       rows: reviewRows(batch, true),
     }
-  } else view = scopedView(w.project, grant, ctx.now)
+  } else view = scopedView(w.project, grant, ctx.now, ctx.reportFor)
   if (view.rows) {
     const pages = Math.max(1, Math.ceil(view.rows.length / PAGE_SIZE))
     const offset = Math.min(pages - 1, integer(page, '任务页', 0, 10000))
@@ -225,19 +225,9 @@ function perform(state, ctx, user, input) {
   w.project = scopedChange(w.project, grant, operation, ctx).project
   w.recent = [...(w.recent || []), effect(grant, operation, w.project.revision)].slice(-WINDOW)
 }
-function requestWork(state, ctx, input) {
-  checkContext(state, ctx)
-  const user = userFor(state, ctx)
-  const { type } = input
-  keys(input, ['type', ...(readOnly(type) ? [] : ['requestId']), ...actions[type]], '项目操作')
-  if (type === 'workspaceView')
-    return { state, reply: { ok: true, workspace: describe(state, ctx, user, input.page) } }
+function readWorkspace(state, ctx, input) {
   const current = state.workspace
-  if (type === 'workspaceAct') {
-    const grant = permission(state, user, ctx.now)
-    ensure((grant.epoch ?? 0) === (input.epoch ?? 0), 'STALE', '权限已更新，请下拉刷新核对')
-    ensure(grant.role !== 'observer', 'ACCESS', '观察员只能查看进度汇总')
-  } else ensure(user.admin, 'FORBIDDEN', '仅项目管理员可以管理权限和迁移')
+  const { type } = input
   if (type === 'workspaceDispatch') {
     ensure(current && !current.travel?.pending, 'FROZEN', '请核对项目状态')
     const b = batchOf(current.project, input.batchId)
@@ -276,14 +266,9 @@ function requestWork(state, ctx, input) {
       },
     }
   }
-  const { before, digest } = replay(state, ctx, input)
-  if (before) {
-    return {
-      state,
-      reply: { ok: true, replayed: true, workspace: describe(state, ctx, user, input.page) },
-    }
-  }
-  const next = copy(state)
+}
+function updateWorkspace(state, next, ctx, user, input) {
+  const { type } = input
   let workspaceEvent
   const w = next.workspace
   if (type === 'workspaceInstall') {
@@ -334,13 +319,47 @@ function requestWork(state, ctx, input) {
         const cmd = { type: 'handover', batchId, area, from, owner }
         authorizeHandover(cmd, w.grants, ctx.now)
         checkRevision(w.project, { role: 'admin' }, input.revision, cmd)
-        w.project = change(w.project, cmd, { now: ctx.now, actor: '微信项目管理员' })
+        w.project = change(w.project, cmd, {
+          now: ctx.now,
+          reportFor: ctx.reportFor,
+          actor: '微信项目管理员',
+        })
         workspaceEvent = w.project.audit[w.project.audit.length - 1].message
       } else if (type === 'workspaceGrant' || type === 'workspaceRevoke')
         workspaceEvent = grantMember(next, ctx, input)
       else perform(next, ctx, user, input)
     }
   }
+  return workspaceEvent
+}
+function requestWork(state, ctx, input) {
+  checkContext(state, ctx)
+  ctx = { ...ctx, reportFor: reports() }
+  const user = userFor(state, ctx)
+  const { type } = input
+  keys(input, ['type', ...(readOnly(type) ? [] : ['requestId']), ...actions[type]], '项目操作')
+  if (type === 'workspaceView')
+    return { state, reply: { ok: true, workspace: describe(state, ctx, user, input.page) } }
+  const current = state.workspace
+  if (type === 'workspaceAct') {
+    const grant = permission(state, user, ctx.now)
+    ensure((grant.epoch ?? 0) === (input.epoch ?? 0), 'STALE', '权限已更新，请下拉刷新核对')
+    ensure(grant.role !== 'observer', 'ACCESS', '观察员只能查看进度汇总')
+  } else ensure(user.admin, 'FORBIDDEN', '仅项目管理员可以管理权限和迁移')
+  if (readOnly(type)) return readWorkspace(state, ctx, input)
+  const { before, digest } = replay(state, ctx, input)
+  if (before) {
+    return {
+      state,
+      reply: { ok: true, replayed: true, workspace: describe(state, ctx, user, input.page) },
+    }
+  }
+  const next = { ...state }
+  if (current) {
+    next.workspace = { ...current, grants: current.grants.map((g) => ({ ...g })) }
+    if (current.travel) next.workspace.travel = { ...current.travel }
+  }
+  const workspaceEvent = updateWorkspace(state, next, ctx, user, input)
   record(next, ctx, input, digest, { ok: true }, workspaceEvent ? { workspaceEvent } : {})
   if (next.workspace && workspaceEvent && type !== 'workspaceHandover')
     next.workspace.accessVersion = next.revision

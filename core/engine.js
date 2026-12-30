@@ -599,10 +599,24 @@ function execute(original, ctx, cmd) {
   if (cmd.type === 'read' && !original.messages.some((m) => m.to === ctx.actorId && !m.read)) {
     return { state: original, result: { ok: true }, replayed: false }
   }
-  const state = copy(original)
+  // The activity reducer never touches the project or undo payload. Only
+  // member suspension can change the workspace's authorization metadata.
+  const state = {
+    ...original,
+    members: ['member', 'apply', 'grant'].includes(cmd.type) ? copy(original.members) : original.members,
+    events: original.events.map((event) =>
+      event.stage === 'published' || event.id === cmd.eventId ? copy(event) : event,
+    ),
+    records: original.records.slice(),
+    messages: cmd.type === 'read' ? original.messages.map((m) => ({ ...m })) : original.messages.slice(),
+  }
+  if (cmd.type === 'member' && original.workspace)
+    state.workspace = { ...original.workspace, grants: original.workspace.grants.map((g) => ({ ...g })) }
   for (const event of state.events) reconcile(state, ctx, event)
   const result = { ok: true, ...dispatch(state, ctx, cmd) }
-  for (const event of state.events) reconcile(state, ctx, event)
+  const membershipChanged = cmd.type === 'member' || cmd.type === 'grant'
+  for (const event of state.events)
+    if (membershipChanged || event.id === result.eventId) reconcile(state, ctx, event)
   const details =
     cmd.type === 'takeover'
       ? { handover: copy(state.events.find((e) => e.id === cmd.eventId).lastTakeover) }

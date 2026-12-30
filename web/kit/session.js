@@ -1,4 +1,5 @@
 const { app, dialog, toast } = require('../base')
+const { advance } = require('../../core/work/delta')
 const { RuleError, parseTime } = require('../../core/validate')
 
 // The credential exists only in this page. Late replies from an old session
@@ -19,7 +20,10 @@ function connect(ui, { clear, adopt, render }) {
     return value
   }
   async function send(body) {
-    const payload = JSON.stringify(body)
+    const base = ui.role === 'admin' && ['apply', 'view'].includes(body.op) ? ui.project : null
+    const payload = JSON.stringify(
+      base ? { ...body, baseline: { id: base.id, revision: base.revision, cursor: ui.cursor } } : body,
+    )
     const key = credential,
       nonce = generation
     for (let i = 0; i < 2; ++i) {
@@ -41,6 +45,10 @@ function connect(ui, { clear, adopt, render }) {
         const reply = await response.json()
         if (nonce !== generation) throw new RuleError('CANCELLED', '访问身份已切换，已忽略旧请求')
         if (!reply.ok) throw new RuleError(reply.code, reply.message)
+        if (reply.view?.delta) {
+          reply.view.project = advance(base, reply.view.delta)
+          delete reply.view.delta
+        }
         if (reply.result?.session) login(reply.result.session)
         return reply
       } catch (error) {

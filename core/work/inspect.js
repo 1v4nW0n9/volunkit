@@ -228,4 +228,13 @@ function inspect(batch, kind = 'demands') {
     open: ready.filter((r) => r.task.stage === 'issue').length,
   }
 }
-module.exports = { fields, sum, done, resources, inspect, groups }
+// Restricted to one command. Only inspect the original batch or a completed
+// replacement. Never carry derived rows between requests, roles or edits.
+function reports() {
+  const seen = new WeakMap()
+  return (batch) => {
+    if (!seen.has(batch)) seen.set(batch, inspect(batch))
+    return seen.get(batch)
+  }
+}
+module.exports = { fields, sum, done, resources, inspect, groups, reports }
