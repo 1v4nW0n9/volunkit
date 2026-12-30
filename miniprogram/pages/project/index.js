@@ -2,6 +2,8 @@ const { ask, input, pageBase, exportProject } = require('../../ui')
 const app = getApp()
 const modes = { web: '在线协作', offline: '离线工作台', wechat: '微信小程序' }
 const local = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ')
+const permissionsFor = (w, b) =>
+  w.permissions?.filter(({ id }) => b?.dual || !['leader', 'publisher'].includes(id)) || []
 Page({
   ...pageBase(),
   onHide() {
@@ -69,6 +71,7 @@ Page({
       error: '',
       preview: null,
       dispatch: null,
+      permissions: permissionsFor(workspace, workspace.batches?.[index]),
       permission: workspace.permissions?.[0] || null,
       hours: '168',
       until: workspace.expires ? local(workspace.expires) : '',
@@ -90,6 +93,11 @@ Page({
   pickBatch(e) {
     this.setData({
       batch: this.data.workspace.batches[Number(e.detail.value)],
+      permissions: permissionsFor(
+        this.data.workspace,
+        this.data.workspace.batches[Number(e.detail.value)],
+      ),
+      permission: this.data.workspace.permissions[0],
       area: '',
       dispatch: null,
     })
@@ -138,7 +146,7 @@ Page({
     this.setData({ area: this.data.batch.areas[Number(e.detail.value)] })
   },
   pickPermission(e) {
-    this.setData({ permission: this.data.workspace.permissions[Number(e.detail.value)] })
+    this.setData({ permission: this.data.permissions[Number(e.detail.value)] })
   },
   duration(e) {
     this.setData({ hours: e.detail.value })
@@ -284,6 +292,22 @@ Page({
   },
   backup() {
     return exportProject(this, { type: 'workspaceExport' })
+  },
+  async confirmOpening() {
+    const w = this.data.workspace
+    if (
+      await ask(
+        w.role === 'leader' ? '领队确认排班' : '转发人启用登记',
+        w.name + ' · 请核对班次人手和登记时段。',
+      )
+    ) {
+      return this.send({
+        type: 'workspaceAct',
+        revision: w.revision,
+        epoch: w.epoch,
+        operation: { type: 'confirmOpening', step: w.role },
+      })
+    }
   },
   async attendance(e) {
     const w = this.data.workspace

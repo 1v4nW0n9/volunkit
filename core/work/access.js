@@ -1,6 +1,7 @@
 const { ensure, keys, object, oneOf } = require('../validate')
-const { inWindow } = require('../service')
-const { defaults, forms, table, timestamp, status, sameArea, MAX_AUDIT } = require('./plan')
+const { registration, requireOpen, steps } = require('./opening')
+const personal = ['desk', 'planner', 'reviewer', ...steps]
+const { defaults, forms, table, status, sameArea, MAX_AUDIT } = require('./plan')
 const { inspect, reports } = require('./inspect')
 const { change, batchOf } = require('./project')
 const { ledger } = require('./shifts')
@@ -11,6 +12,8 @@ const roles = {
   desk: '登记值班员',
   planner: '排班员',
   reviewer: '工时核定人',
+  leader: '登记领队',
+  publisher: '转发人',
   observer: '进度观察员',
 }
 const permissions = {
@@ -19,11 +22,14 @@ const permissions = {
   desk: '管理本批需求、名册匹配与任务，可查看需求明细。不能更改规则或重置已完成任务。',
   planner: '管理本批志愿者、资质、排班和签到。不能核定工时。',
   reviewer: '仅查看本批已签到的人次并核定工时，无法撤回或自行核定。',
+  leader: '核对班次人手后确认，需另一位转发人启用。无法查看名单或登记明细。',
+  publisher: '领队确认后启用自主登记，仍受统一时间窗约束。无法查看名单或登记明细。',
   observer: '仅查看本批汇总数字，无法查看名单、地址或提交变更。',
 }
 function grantScope(project, role, batchId, area) {
   oneOf(role, Object.keys(roles), '入口权限')
   const batch = batchOf(project, batchId)
+  if (steps.includes(role)) ensure(batch.plan.opening === 'dual', 'MODULE', '本批未启用双人确认')
   if (role === 'worker') {
     area = summary(project, batch).areas.find((name) => sameArea(name, area))
     ensure(area, 'AREA', '请选择现有分组')
@@ -42,6 +48,7 @@ function projection(p, b, role) {
   const plan = desk
     ? { ...b.plan, shifts: false, hours: false }
     : { ...defaults(form), role: position, areaLabel, hours: false }
+  if (desk) delete plan.opening
   const batch = {
     id: b.id,
     name: b.name,
@@ -92,7 +99,7 @@ function reviewRows(batch, attendance = false) {
 }
 
 function open(batch, now) {
-  return !batch.order && inWindow(now, timestamp(batch.plan.from), timestamp(batch.plan.until))
+  return registration(batch, now).open
 }
 function summary(project, batch, reportFor = inspect) {
   const report = reportFor(batch)
@@ -118,6 +125,7 @@ function summary(project, batch, reportFor = inspect) {
 function scope(project, grant) {
   ensure(project && project.id === grant.projectId, 'ACCESS', '项目已切换，请重新领取入口')
   const batch = batchOf(project, grant.batchId)
+  if (steps.includes(grant.role)) ensure(batch.plan.opening === 'dual', 'ACCESS', '双人确认已停用')
   if (grant.role === 'planner' || grant.role === 'reviewer')
     ensure(
       batch.plan.shifts && (grant.role === 'planner' || batch.plan.hours),
@@ -140,6 +148,14 @@ function scopedView(project, grant, now, reportFor = inspect) {
     areaLabel: plan.areaLabel,
     unit: forms[plan.form].unit,
   }
+  if (steps.includes(grant.role))
+    return {
+      ...head,
+      actor: grant.actor,
+      opening: registration(batch, now),
+      from: plan.from,
+      until: plan.until,
+    }
   if (grant.role === 'observer') {
     const { ready, units, issues, waiting, done } = summary(project, batch, reportFor)
     return {
@@ -152,10 +168,12 @@ function scopedView(project, grant, now, reportFor = inspect) {
   if (grant.role === 'desk' || grant.role === 'planner')
     return { ...head, actor: grant.actor, project: projection(project, batch, grant.role) }
   if (grant.role === 'intake') {
+    const { open, reason } = registration(batch, now)
     const { code: _code, ...fields } = table(plan, 'demands').fields
     return {
       ...head,
-      open: open(batch, now),
+      open,
+      reason,
       fields,
       required: forms[plan.form].required.filter((k) => k !== 'code'),
       from: plan.from,
@@ -236,7 +254,7 @@ function submit(project, input, actor, batch) {
   ensure(project.revision < MAX_AUDIT - 200, 'INTAKE_LIMIT', '已预留收尾操作，请联系负责人')
   const fields = Object.keys(table(batch.plan, 'demands').fields).filter((k) => k !== 'code')
   keys(input.values, fields, '登记内容')
-  ensure(open(batch, actor.now), 'WINDOW', '尚未开放或已截止')
+  requireOpen(batch, actor.now)
   const code = actor.code()
   const next = change(
     project,
@@ -252,6 +270,14 @@ function scopedChange(project, grant, input, ctx) {
   const batch = scope(project, grant)
   const actor = { ...ctx, actor: grant.actor, reportFor: ctx.reportFor || reports() }
   const batchId = batch.id
+  if (steps.includes(grant.role)) {
+    ensure(
+      input.type === 'confirmOpening' && input.batchId === batchId && input.step === grant.role,
+      'ACCESS',
+      '仅可确认本人负责的开放步骤',
+    )
+    return { project: change(project, input, actor), result: {} }
+  }
   if (['desk', 'planner', 'reviewer'].includes(grant.role))
     return staffChange(project, grant, input, actor, batch)
   if (grant.role === 'intake') return submit(project, input, actor, batch)
@@ -275,4 +301,14 @@ function scopedChange(project, grant, input, ctx) {
     ensure(['active', 'done', 'issue'].includes(input.stage), 'ACCESS', '请联系负责人更正进度')
   return { project: change(project, { ...input, batchId }, actor), result: {} }
 }
-module.exports = { open, summary, roles, permissions, grantScope, reviewRows, scopedView, scopedChange }
+module.exports = {
+  personal,
+  open,
+  summary,
+  roles,
+  permissions,
+  grantScope,
+  reviewRows,
+  scopedView,
+  scopedChange,
+}

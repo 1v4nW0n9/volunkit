@@ -12,6 +12,7 @@ const {
   withinLimit,
   create,
 } = require('./project')
+const { restoreOpening } = require('./opening')
 const { verifyShifts } = require('./shifts')
 const LEGACY = 'volunkit-handoff-1'
 
@@ -52,7 +53,19 @@ function restoreRows(raw, kind, batch, revision) {
 function restoreBatch(raw, id, rev) {
   keys(
     raw,
-    ['id', 'name', 'plan', 'demands', 'volunteers', 'hours', 'shifts', 'order', 'cleared', 'draws'],
+    [
+      'id',
+      'name',
+      'plan',
+      'demands',
+      'volunteers',
+      'hours',
+      'shifts',
+      'order',
+      'cleared',
+      'draws',
+      'approvals',
+    ],
     '批次',
   )
   ensure(raw.id === id, 'FORMAT', '批次编号不连续')
@@ -149,6 +162,10 @@ function restore(input) {
     keys(r, ['batchId', 'at', 'by', 'message'], '操作记录')
     integer(r.batchId, '操作批次', 1, batches.length)
     return note(r.batchId, { actor: r.by, now: r.at }, r.message)
+  })
+  batches.forEach((batch, index) => {
+    const approvals = input.batches[index].approvals
+    if (approvals !== undefined) restoreOpening(batch, approvals, audit)
   })
   return withinLimit({
     format: FORMAT,

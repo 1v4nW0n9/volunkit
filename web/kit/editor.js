@@ -8,6 +8,7 @@ const {
   names,
   defaults,
   strategies,
+  openings,
   status,
   policy,
 } = require('../../core/work/plan')
@@ -71,6 +72,7 @@ function createForm(options, run) {
       ${field('areaLabel', '分组称呼', plan.areaLabel, { required: true, limit: 18 })}
     </div>
     <div class="flex wrap">${check('shifts', '启用志愿者排班', simple ? tool === 'shifts' : plan.shifts)}${check('hours', '启用工时核定', simple ? ['shifts', 'hours'].includes(tool) : plan.hours)}</div>
+    ${select('opening', '自主登记条件', Object.entries(openings), plan.opening || 'independent')}
     <small>${sample ? '沿用体验规则时将清空名册、时间窗、通知和问答，恢复按登记顺序分配。' : ''}${existing ? '新批次使用独立的规则副本。不会带入人员或需求。' : '只带入模板规则，不带入样例。首次创建时，请将团队标识与微信配置保持一致。可用小写字母、数字、短横线或下划线，以字母开头。'}</small>
   </div>`,
     existing ? '建立新批次' : '进入工作台',
@@ -80,6 +82,7 @@ function createForm(options, run) {
       const plan = policy({
         ...initial,
         areaLabel: data.areaLabel,
+        opening: data.opening,
         shifts: !!data.shifts,
         hours: !!data.hours,
       })
@@ -103,6 +106,7 @@ function createForm(options, run) {
     fields.namedItem('name').value = s.batch
     fields.form.value = plan.form
     fields.areaLabel.value = plan.areaLabel
+    fields.opening.value = plan.opening || 'independent'
     fields.shifts.checked = plan.shifts
     fields.hours.checked = plan.hours
   }
@@ -155,6 +159,8 @@ function settings(batch, run) {
     <div class="flex wrap">${check('shifts', '启用排班', p.shifts)}${check('hours', '启用工时', p.hours)}</div>
     <details open><summary>登记时间和分配方式</summary>
       <div class="fields">${date('from', '开始（北京时间）', p.from)}${date('until', '截止（北京时间）', p.until)}
+      ${select('opening', '自主登记条件', Object.entries(openings), p.opening || 'independent', 'full')}
+      <small class="full">联动时，须启用排班并设置最低人数。调整规则或班次、出现缺员后须重新确认。原登记保留。</small>
       ${select('strategy', '分配策略', Object.entries(strategies), p.strategy, 'full')}</div>
       <small>统一时间作用于网页自主登记，负责人可核实后补录。优先名册与抽签在截止后由管理员一次性执行。抽签以每条需求为单位。</small></details>
     <details><summary>服务范围、配额与名册</summary>
@@ -186,6 +192,7 @@ function settings(batch, run) {
           resources: catalog(f.resources || ''),
           roster: lines(f.roster),
           strategy: f.strategy,
+          opening: f.opening,
           from: f.from.replace('T', ' '),
           until: f.until.replace('T', ' '),
           notice: f.notice,

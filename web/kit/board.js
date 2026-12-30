@@ -6,6 +6,7 @@ const { stages } = require('../../core/service')
 const { table, names, sources, status, forms, strategies, normalize } = require('../../core/work/plan')
 const { inspect } = require('../../core/work/inspect')
 const { ledger } = require('../../core/work/shifts')
+const { registration, confirmation } = require('../../core/work/opening')
 const { roles } = require('../../core/work/access')
 const { banner } = require('./transfer')
 const { controls } = require('./rehearsal')
@@ -73,6 +74,23 @@ function quick() {
     ${button('phone', '电话代录', 'light', 'users')}
   </div>`
 }
+function openingPanel(ui, b) {
+  if (!b.plan.opening || ui.role !== 'admin') return ''
+  const info = registration(b, site.online ? ui.remote.asOf : Date.now())
+  return block(
+    '自主登记 · ' + (info.open ? '已开放' : info.reason),
+    html`<div class="stack"><p>已排 ${info.assigned} 人次 · 最低 ${info.minimum} 人次 · 逐班缺口 ${info.missing} 人次</p>
+ ${(b.approvals || []).map((a) => html`<small>${confirmation[a.step]} · ${a.by} · ${localTime(a.at)}</small>`)}
+ ${
+   info.next &&
+   (site.online
+     ? html`<p>请在「成员与交班」邀请登记领队与转发人，两人分别使用个人登录码办理。</p>`
+     : html`<div class="flex wrap">${compact('confirmOpening', confirmation[info.next], info.next, 'check', 'primary')}
+ <small>离线按纸质记录由两位不同经手人分别确认。请先核对本页的经手人代号。</small></div>`)
+ }</div>`,
+    info.missing || !info.minimum ? line('go', '核对排班', 'shifts') : '',
+  )
+}
 function summary(ui, b, r) {
   const { plan } = b
   const form = forms[plan.form]
@@ -91,6 +109,7 @@ function summary(ui, b, r) {
   ].filter(([n]) => n)
   return html`<div class="stack">
     ${metrics(b, r)}
+    ${openingPanel(ui, b)}
     ${
       !r.lines.length &&
       html`<div class="panel box launch">

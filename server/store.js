@@ -125,6 +125,7 @@ function store(file, adminKey, clock = Date.now) {
     checkRevision(project, grant, body.revision, body.data, recent)
     let result = {}
     if (grant.role === 'admin') {
+      ensure(body.data.type !== 'confirmOpening', 'ACCESS', '请使用个人成员身份确认开放')
       ensure(body.data.type !== 'submit', 'ACCESS', '请使用人工登记')
       if (body.data.type === 'handover') authorizeHandover(body.data, members.list(now), now)
       project = change(project, body.data, ctx)

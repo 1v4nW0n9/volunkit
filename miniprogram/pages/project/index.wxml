@@ -61,7 +61,7 @@
       <view class="sub gap">每次授权对应一个批次和一类工作。请先核对完整成员标识。</view>
       <picker range="{{workspace.members}}" range-key="name" bindchange="pickMember">{{member.name||'选择成员'}} ›</picker>
       <view wx:if="{{member}}" class="tiny">{{member.id}}</view>
-      <picker range="{{workspace.permissions}}" range-key="name" bindchange="pickPermission">{{permission.name}} ›</picker>
+      <picker range="{{permissions}}" range-key="name" bindchange="pickPermission">{{permission.name}} ›</picker>
       <picker wx:if="{{permission.id==='worker'}}" range="{{batch.areas}}" bindchange="pickArea">{{area||'选择分组'}} ›</picker>
       <view class="sub space">有效小时 · 最长 8760 小时</view>
       <input type="number" value="{{hours}}" maxlength="4" bindinput="duration" placeholder="有效小时"/>
@@ -100,6 +100,13 @@
       </view>
     </view>
   </block>
+  <view class="panel" wx:elif="{{workspace.role==='leader'||workspace.role==='publisher'}}">
+    <view class="title">{{workspace.name}} · {{workspace.actor}}</view>
+    <view class="copy space">自主登记 · {{workspace.opening.open?'已开放':workspace.opening.reason}}</view>
+    <view class="sub">已排 {{workspace.opening.assigned}} 人次 · 最低 {{workspace.opening.minimum}} 人次 · 逐班缺口 {{workspace.opening.missing}} 人次</view>
+    <view class="sub">{{workspace.from||'即日起'}} 至 {{workspace.until||'另行通知'}}（北京时间）</view>
+    <button class="btn space" wx:if="{{workspace.opening.next===workspace.role}}" bindtap="confirmOpening" disabled="{{busy}}">{{workspace.role==='leader'?'领队确认排班':'转发人启用登记'}}</button>
+  </view>
   <block wx:elif="{{workspace.role==='observer'}}">
     <view class="panel">
       <view class="title">{{workspace.name}} · 仅看汇总</view>

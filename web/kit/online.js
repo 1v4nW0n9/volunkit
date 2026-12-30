@@ -4,7 +4,8 @@ const { intakeFields } = require('./editor')
 const { select, number, field, form, pill, block, grid, check, page } = require('./parts')
 const { localTime } = require('../../core/validate')
 const { strategies } = require('../../core/work/plan')
-const { roles, permissions, summary } = require('../../core/work/access')
+const { steps, confirmation } = require('../../core/work/opening')
+const { roles, permissions, personal, summary } = require('../../core/work/access')
 const { controls } = require('./rehearsal')
 
 function gate(ui) {
@@ -54,6 +55,15 @@ function gate(ui) {
       <small>${permissions.observer}</small></div>`,
     )}
     </main>`
+  }
+  if (steps.includes(ui.role)) {
+    const info = v.opening
+    return html`${top}<main class="frame narrow stack">${title}${status}${block(
+      '自主登记 · ' + (info.open ? '已开放' : info.reason),
+      html`<div class="stack"><p>${permissions[v.role]}</p><p>已排 ${info.assigned} 人次 · 最低 ${info.minimum} 人次 · 逐班缺口 ${info.missing} 人次</p>
+    <p>${v.from || '即日起'} 至 ${v.until || '另行通知'}（北京时间）</p>
+    ${info.next === v.role && button('confirmOpening', confirmation[v.role], 'primary', 'check', v.role)}</div>`,
+    )}</main>`
   }
   if (ui.role === 'reviewer')
     return html`${top}<main class="frame narrow stack">${title}${status}
@@ -112,7 +122,7 @@ function gate(ui) {
       <label class="check"><input type="checkbox" required>我已核对信息，代办时已取得授权</label>
       <button class="button primary" type="submit">提交登记</button>
     </form>`
-        : html`<div class="warning">当前尚未开放或已截止。${!ui.exercise && '网页会按服务器时间检查开放状态，也可手动刷新。'}</div>`
+        : html`<div class="warning">${v.reason || '当前尚未开放或已截止'}。${!ui.exercise && '网页会按服务器时间检查开放状态，也可手动刷新。'}</div>`
     }
   </main>`
 }
@@ -147,6 +157,7 @@ function showInvitation(secret, g, member) {
 function scopeFields(ui, b, existing) {
   const available = Object.entries(roles).filter(
     ([id]) =>
+      (!steps.includes(id) || b.plan.opening === 'dual') &&
       !(existing && id === 'intake') &&
       (id !== 'reviewer' || (b.plan.hours && b.plan.shifts)) &&
       (id !== 'planner' || b.plan.shifts),
@@ -170,8 +181,8 @@ function watchRole() {
     const cap = dialog.querySelector('[name=intakeLimit]')
     cap.disabled = role !== 'intake'
     cap.closest('label').hidden = cap.disabled
-    if (['desk', 'planner', 'reviewer'].includes(role)) method.value = 'member'
-    method.disabled = ['intake', 'desk', 'planner', 'reviewer'].includes(role)
+    if (personal.includes(role)) method.value = 'member'
+    method.disabled = role === 'intake' || personal.includes(role)
     const member = method.value === 'member'
     const days = dialog.querySelector('[name=days]')
     days.disabled = !member

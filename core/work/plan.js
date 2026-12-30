@@ -13,6 +13,11 @@ const formulaMark = '〔公式、日期或错误值，请核对〕'
 const normalize = (s) => s.normalize('NFKC').trim().toUpperCase()
 const sameArea = (a, b) =>
   typeof a === 'string' && typeof b === 'string' && normalize(a) === normalize(b)
+const openings = {
+  independent: '独立登记',
+  staff: '全部班次达到最低人数',
+  dual: '岗位到位 → 领队确认 → 转发人启用',
+}
 const strategies = { queue: '按登记顺序', lottery: '截止后抽签', priority: '优先名册' }
 const sources = {
   sheet: '表格导入',
@@ -106,7 +111,7 @@ function defaults(form) {
 // Snapshot plain policy data for each batch. User configurations may select
 // registered modules, but cannot provide executable expressions or imports.
 function policy(input) {
-  keys(input, Object.keys(defaults()), '服务规则')
+  keys(input, [...Object.keys(defaults()), 'opening'], '服务规则')
   const form = oneOf(input.form, Object.keys(forms), '登记方式')
   const plan = defaults(form)
   for (const [k, name] of [
@@ -120,6 +125,10 @@ function policy(input) {
     plan[k] = input[k]
   }
   for (const k of ['limit', 'perAccount', 'children']) plan[k] = integer(input[k], '限额', 0, 20000000)
+  if (input.opening !== undefined && input.opening !== 'independent') {
+    ensure(plan.shifts, 'MODULE', '人员联动需要启用排班')
+    plan.opening = oneOf(input.opening, ['staff', 'dual'], '自主登记条件')
+  }
   plan.areas = catalog(input.areas, '服务分组', forms[form].area)
   plan.resources = catalog(input.resources, '资源')
   ensure(forms[form].fields.resource || !plan.resources.length, 'MODULE', '此模板使用名额，无需资源清单')
@@ -141,6 +150,7 @@ module.exports = {
   MAX_BYTES,
   forms,
   strategies,
+  openings,
   sources,
   names,
   formulaMark,

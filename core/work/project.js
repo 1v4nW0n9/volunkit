@@ -1,5 +1,5 @@
 const { ensure, keys, copy, integer, oneOf, identifier } = require('../validate')
-const { label, newTask, progress, inWindow } = require('../service')
+const { label, newTask, progress } = require('../service')
 const {
   sameArea,
   FORMAT,
@@ -15,6 +15,7 @@ const {
   timestamp,
   policy,
 } = require('./plan')
+const { requireOpen, confirmOpening, resetOpening } = require('./opening')
 const { fields, inspect } = require('./inspect')
 const { schedule, verifyShifts } = require('./shifts')
 
@@ -109,11 +110,8 @@ function intake(batch, kind, cmd, revision, ctx) {
     b.push(entry(batch.plan, kind, first + index, revision, origin, row))
   }
   if (origin === 'self') {
-    ensure(
-      kind === 'demands' && inWindow(ctx.now, timestamp(batch.plan.from), timestamp(batch.plan.until)),
-      'WINDOW',
-      '尚未开放或已截止',
-    )
+    ensure(kind === 'demands', 'ACCESS', '仅可登记需求')
+    requireOpen(batch, ctx.now)
   }
   return `${names[kind]} · ${sources[origin]} ${rows.length} 条，从第 ${first} 条起${origin === 'phone' ? '，已回读确认' : ''}`
 }
@@ -292,12 +290,14 @@ function change(project, cmd, ctx) {
         ? intake(batch, kind, cmd, revision, ctx)
         : edit(batch, kind, cmd, revision)
     } else if (cmd.type === 'allocate') message = allocate(batch, ctx)
+    else if (cmd.type === 'confirmOpening') message = confirmOpening(batch, cmd, ctx, revision)
     else if (task) message = work(batch, cmd, revision, ctx, reportFor(previous))
     else message = schedule(batch, cmd, ctx)
     if (cmd.type === 'configure' || cmd.type === 'allocate') {
       // Reallocation or a change to the terms invalidates all older task views.
       for (const row of batch.demands) row.version = revision
     }
+    message += resetOpening(batch, cmd)
     const report = reportFor(batch)
     if (cmd.type === 'submit') {
       const result = report.lines[report.lines.length - 1]

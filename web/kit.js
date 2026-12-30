@@ -504,6 +504,14 @@ const actions = {
     )
   },
   restore: (key) => mutate({ type: 'restore', kind: kind(), id: +key }),
+  confirmOpening: (step) =>
+    confirm(
+      step === 'leader' ? '领队确认排班' : '转发人启用登记',
+      html`<p>请核对班次、人员与时间。将以 ${ui.actor} 记录此次确认。开放时间仍受登记窗口限制。</p>`,
+      '确认办理',
+      () =>
+        mutate({ type: 'confirmOpening', step, batchId: ui.project ? ui.batchId : ui.remote.batchId }),
+    ),
   allocate: () =>
     confirm(
       '统一分配',

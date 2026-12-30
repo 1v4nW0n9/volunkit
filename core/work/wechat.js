@@ -19,6 +19,8 @@ const tasks = {
   planner: '现场签到员',
   reviewer: '工时核定人',
   observer: '进度观察员',
+  leader: '登记领队',
+  publisher: '转发人',
 }
 function outgoing(w, ctx) {
   const { trail, pending } = w.travel
@@ -43,7 +45,12 @@ function describe(state, ctx, user, page = 0) {
       accessVersion: w?.accessVersion || 0,
       teamKey: state.teamKey,
       installed: !!w,
-      batches: w ? w.project.batches.map((b) => summary(w.project, b, ctx.reportFor)) : [],
+      batches: w
+        ? w.project.batches.map((b) => ({
+            ...summary(w.project, b, ctx.reportFor),
+            dual: b.plan.opening === 'dual',
+          }))
+        : [],
       members: state.members
         .filter((m) => m.status === 'active')
         .map((m) => ({ id: m.id, name: m.name })),
@@ -235,7 +242,11 @@ function perform(state, ctx, user, input) {
   }
   const operation = grant.role === 'worker' ? cmd : { ...cmd, batchId: grant.batchId }
   checkRevision(w.project, grant, input.revision, operation, w.recent)
+  if (grant.role === 'publisher')
+    ensure(w.openingLeads?.[grant.batchId] !== user.id, 'FORBIDDEN', '不能由同一微信账号确认并启用')
   w.project = scopedChange(w.project, grant, operation, ctx).project
+  // Local account binding stays at this deployment, never in the portable file.
+  if (grant.role === 'leader') w.openingLeads = { ...w.openingLeads, [grant.batchId]: user.id }
   w.recent = [...(w.recent || []), effect(grant, operation, w.project.revision)].slice(-WINDOW)
 }
 function readWorkspace(state, ctx, input) {

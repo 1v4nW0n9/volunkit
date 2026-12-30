@@ -5,7 +5,7 @@ const { ensure, keys, integer } = require('../core/validate')
 const { label } = require('../core/service')
 const { MAX_INTAKE } = require('./intake')
 const { normalize } = require('../core/work/plan')
-const { grantScope, roles } = require('../core/work/access')
+const { grantScope, roles, personal } = require('../core/work/access')
 
 const random = () => randomBytes(32).toString('base64url')
 const hash = (value) => createHash('sha256').update(value).digest()
@@ -52,7 +52,7 @@ function registry(db, adminKey) {
     ensure(link && (!session || timingSafeEqual(session.binding, link.digest)), 'AUTH', denied)
     const grant = parse(link)
     ensure(
-      !['planner', 'reviewer', 'desk'].includes(grant.role) || grant.kind !== 'link',
+      !personal.includes(grant.role) || grant.kind !== 'link',
       'AUTH',
       '该岗位需使用个人成员邀请，请联系管理员',
     )
@@ -120,11 +120,7 @@ function registry(db, adminKey) {
     const hours = integer(input.hours, '有效小时', 1, 168)
     const teammate = input.member === true
     ensure(!teammate || scope.role !== 'intake', 'ACCESS', '自主登记请使用公开登记链接')
-    ensure(
-      teammate || !['desk', 'planner', 'reviewer'].includes(scope.role),
-      'ACCESS',
-      '登记值班、排班与核定需要个人成员身份',
-    )
+    ensure(teammate || !personal.includes(scope.role), 'ACCESS', '请为此岗位发放个人成员邀请')
     const expires = now + hours * hour
     const links = list(now)
     ensure(links.length < 200, 'LIMIT', '同时生效的入口最多 200 个')

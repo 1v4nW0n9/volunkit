@@ -198,6 +198,7 @@ test('Excel round trip, credit only reviewed minutes and export an internal work
   await click(p, 'sheet', 'schedule')
   await click(p, 'shift')
   await field(p, 'requires').fill('急救')
+  await field(p, 'start').fill(new Date(Date.now() + 8 * 3600000 - 60000).toISOString().slice(0, 16))
   await submit(p)
   await click(p, 'suggest')
   await expect(p.locator('dialog')).toContainText('青山')
@@ -433,6 +434,11 @@ test('role rehearsal shares the actual restricted views without a network or acc
   await submit(p)
   await click(p, 'checkin')
   await submit(p)
+  await expect(p.locator('dialog')).toContainText('签到限开班前')
+  await click(p, 'dismiss')
+  await click(p, 'backfill')
+  await field(p, 'reason').fill('现场断网，核对纸质签到表')
+  await submit(p)
   await expect(action(p, 'approve')).toHaveCount(0)
   await choose('reviewer')
   await click(p, 'review')
@@ -527,4 +533,36 @@ test('spreadsheet import rejects oversized declarations, document types, macros,
   }
   await click(p, 'dismiss')
   await expect(p.locator('main')).toContainText('已核定 0 分钟')
+})
+test('staff gate uses the same approval steps on the role pages and the registration link', async ({
+  page: p,
+}) => {
+  await p.setViewportSize({ width: 375, height: 840 })
+  await click(p, 'try', 'family')
+  await click(p, 'settings')
+  await field(p, 'opening').selectOption('dual')
+  await submit(p)
+  await expect(p.locator('main')).toContainText('岗位尚未配齐')
+  const choose = async (role) => {
+    await click(p, 'rehearse')
+    await field(p, 'role').selectOption(role)
+    await submit(p)
+  }
+  await choose('intake')
+  await expect(p.locator('#submit')).toHaveCount(0)
+  await expect(p.locator('main')).toContainText('岗位尚未配齐')
+  await choose('planner')
+  await click(p, 'staff')
+  await submit(p)
+  for (const step of ['leader', 'publisher']) {
+    await choose(step)
+    await expect(p.locator('main')).not.toContainText('苇草家')
+    await click(p, 'confirmOpening', step)
+    await submit(p)
+  }
+  await choose('intake')
+  await expect(p.locator('#submit')).toBeVisible()
+  await click(p, 'endRole')
+  await expect(p.locator('main')).toContainText('自主登记 · 已开放')
+  await fits(p)
 })

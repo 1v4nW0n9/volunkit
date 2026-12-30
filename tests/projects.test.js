@@ -649,3 +649,106 @@ test('shift attendance checks wall time, records paper evidence separately and d
   const corrected = run(fixed, 'correctAttendance', { ...target, reason: '错误' }, when)
   assert.equal(batch(corrected).shifts[0].slots[0].attendance, undefined)
 })
+function linked(opening = 'dual') {
+  let p = project('family', { opening })
+  const shift = {
+    role: '助教',
+    area: '',
+    start: localTime(NOW),
+    minutes: 120,
+    requires: '合格',
+    minimum: 3,
+    maximum: 5,
+  }
+  p = run(p, 'addShift', { shift })
+  for (const name of ['甲', '乙', '丙', '丁'])
+    p = add(p, { code: 'V' + name, name, skills: '合格' }, 'volunteers')
+  return p
+}
+test('staff-linked public intake requires each minimum, two distinct confirmations and fresh approval after shortage', () => {
+  const role = (role, actor) => ({ role, actor, batchId: 1, projectId: identity.id })
+  const form = role('intake', '自主登记')
+  const submit = { type: 'submit', values: { reference: '家庭甲', adults: '1', children: '2' } }
+  const visible = (p) => scopedView(p, form, NOW).open
+  const send = (p) => scopedChange(p, form, submit, ctx).project
+  const confirm = (p, step, actor = step) =>
+    scopedChange(p, role(step, actor), { type: 'confirmOpening', batchId: 1, step }, ctx).project
+  assert.equal(visible(project()), true)
+  assert.equal(visible(project('family', { opening: 'staff' })), false)
+  throws(() => project('family', { opening: 'dual', shifts: false }), 'MODULE')
+  const zero = linked()
+  assert.equal(visible(zero), false)
+  throws(() => send(zero), 'WINDOW')
+  throws(() => run(zero, 'submit', { kind: 'demands', values: household('a') }), 'WINDOW')
+  throws(() => confirm(zero, 'leader'), 'OPENING')
+  const p = run(zero, 'schedule')
+  assert.equal(visible(run(linked('staff'), 'schedule')), true)
+  assert.equal(visible(p), false)
+  throws(() => confirm(p, 'publisher'), 'OPENING')
+  const led = confirm(p, 'leader')
+  throws(() => send(led), 'WINDOW')
+  throws(() => confirm(led, 'publisher', 'ＬＥＡＤＥＲ'), 'FORBIDDEN')
+  const enabled = confirm(led, 'publisher')
+  assert.equal(visible(enabled), true)
+  const booked = send(enabled)
+  assert.equal(view(booked).units, 3)
+  assert.deepEqual(restore(copy(booked)), booked)
+  const tampered = copy(booked)
+  batch(tampered).approvals[0].by = '不是原经手人'
+  throws(() => restore(tampered), 'OPENING')
+  const short = run(booked, 'removeShift', { shiftId: 1, person: 1 })
+  assert.equal(view(short).units, 3)
+  assert.equal(visible(short), false)
+  throws(() => send(short), 'WINDOW')
+  const ready = run(short, 'assignShift', { shiftId: 1, person: 4 })
+  assert.equal(visible(ready), false)
+  const reopened = confirm(confirm(ready, 'leader'), 'publisher')
+  assert.equal(visible(reopened), true)
+  assert.equal(view(reopened).ready[0].values.reference, '家庭甲')
+  assert.doesNotMatch(JSON.stringify(scopedView(reopened, role('leader', '岗甲'), NOW)), /家庭甲|V甲/)
+  const spare = run(reopened, 'assignShift', { shiftId: 1, person: 1 })
+  const multi = run(spare, 'addShift', {
+    shift: {
+      role: '讲解',
+      area: '',
+      start: localTime(NOW),
+      minutes: 60,
+      minimum: 1,
+      maximum: 2,
+      requires: '',
+    },
+  })
+  assert.equal(visible(multi), false)
+  throws(() => confirm(multi, 'leader'), 'OPENING')
+  assert.equal(batch(multi).approvals, undefined)
+})
+test('WeChat confirmation cannot reuse the same account after a rename and carries no account id to the portable project', () => {
+  const f = fixture()
+  const p = run(linked(), 'schedule')
+  const grant = (userId, role, actor = role) =>
+    f.send('admin', 'workspaceGrant', {
+      userId,
+      role,
+      actor,
+      batchId: 1,
+      accessVersion: f.state().workspace.accessVersion,
+    })
+  const confirm = (user, step) =>
+    f.send(user, 'workspaceAct', {
+      epoch: f.state().workspace.grants.find((g) => g.userId === user).epoch,
+      revision: f.state().workspace.project.revision,
+      operation: { type: 'confirmOpening', step },
+    })
+  f.send('admin', 'workspaceInstall', { project: p })
+  grant('member', 'leader')
+  confirm('member', 'leader')
+  grant('member', 'publisher', '代号乙')
+  throws(() => confirm('member', 'publisher'), 'FORBIDDEN')
+  grant('owner', 'publisher', '代号丙')
+  const reply = confirm('owner', 'publisher')
+  assert.equal(reply.workspace.opening.open, true)
+  assert.equal(reply.workspace.rows, undefined)
+  const portable = restore(f.state().workspace.project)
+  assert.equal(portable.batches[0].approvals.length, 2)
+  assert.doesNotMatch(JSON.stringify(portable), /userId|openingLeads/)
+})

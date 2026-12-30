@@ -132,6 +132,7 @@ function connect(ui, { clear, adopt, render }) {
       const opened =
         intake &&
         !intake.open &&
+        intake.reason === '尚未到登记时间' &&
         intake.from &&
         now >= parseTime(intake.from) &&
         (!intake.until || now < parseTime(intake.until))

@@ -575,3 +575,28 @@ test('two servers share committed revisions, send only changed rows to admins an
   assert.deepEqual(response.view.project, before.view.project)
   assert.ok(!response.view.delta)
 })
+test('server requires separate personal grants, rechecks staff on a stale public form and leaves previous rows in place', (t) => {
+  const { owner, send, issue, member } = setup(t, true)
+  const plan = { ...defaults('individual'), opening: 'dual' }
+  owner(apply(rev, { type: 'configure', plan, batchId: 2, name: '双人确认' }))
+  const form = issue('入口', 'intake')
+  const submit = () =>
+    send(form, apply(1, { type: 'submit', values: { reference: '新申请', area: '东队' } }))
+  const confirm = (step) => ({ type: 'confirmOpening', step, batchId: 2 })
+  assert.equal(send(form).view.open, false)
+  denial(submit, 'WINDOW')
+  denial(() => issue('临时', 'leader'), 'ACCESS')
+  denial(() => owner(apply(rev + 1, confirm('leader'))), 'ACCESS')
+  const lead = member('甲领队', 'leader').session,
+    publisher = member('乙转发', 'publisher').session
+  denial(() => send(lead, apply(rev + 1, confirm('publisher'))), 'ACCESS')
+  send(lead, apply(rev + 1, confirm('leader')))
+  denial(submit, 'WINDOW')
+  send(publisher, apply(rev + 2, confirm('publisher')))
+  assert.equal(send(form).view.open, true)
+  submit()
+  owner(apply(rev + 4, { type: 'removeShift', batchId: 2, shiftId: 1, person: 1 }))
+  assert.equal(send(form).view.open, false)
+  denial(submit, 'WINDOW')
+  assert.equal(owner({ op: 'view' }).view.project.batches[1].demands.length, 4)
+})
