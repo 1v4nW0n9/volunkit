@@ -1,3 +1,4 @@
+const { replay, record } = require('../history')
 const { ensure, keys, copy, oneOf, integer } = require('../validate')
 const { label } = require('../service')
 const { checkContext, userFor } = require('../engine')
@@ -227,7 +228,7 @@ function perform(state, ctx, user, input) {
 function requestWork(state, ctx, input) {
   checkContext(state, ctx)
   const user = userFor(state, ctx)
-  const { type, requestId } = input
+  const { type } = input
   keys(input, ['type', ...(readOnly(type) ? [] : ['requestId']), ...actions[type]], '项目操作')
   if (type === 'workspaceView')
     return { state, reply: { ok: true, workspace: describe(state, ctx, user, input.page) } }
@@ -275,19 +276,8 @@ function requestWork(state, ctx, input) {
       },
     }
   }
-  ensure(
-    typeof requestId === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(requestId),
-    'INVALID',
-    '无效的请求编号',
-  )
-  const digest = ctx.sha256?.(JSON.stringify(input))
-  const before = state.audit.find((a) => a.actorId === ctx.actorId && a.requestId === requestId)
+  const { before, digest } = replay(state, ctx, input)
   if (before) {
-    ensure(
-      before.type === type && (!digest || before.digest === digest),
-      'REPLAY',
-      '请为新操作生成新编号',
-    )
     return {
       state,
       reply: { ok: true, replayed: true, workspace: describe(state, ctx, user, input.page) },
@@ -345,21 +335,9 @@ function requestWork(state, ctx, input) {
       else perform(next, ctx, user, input)
     }
   }
-  next.revision++
+  record(next, ctx, input, digest, { ok: true }, workspaceEvent ? { workspaceEvent } : {})
   if (next.workspace && workspaceEvent && type !== 'workspaceHandover')
     next.workspace.accessVersion = next.revision
-  next.audit.push({
-    at: ctx.now,
-    revision: next.revision,
-    requestId,
-    actorId: ctx.actorId,
-    type,
-    target: null,
-    subject: input.userId || null,
-    result: { ok: true },
-    ...(digest ? { digest } : {}),
-    ...(workspaceEvent ? { workspaceEvent } : {}),
-  })
   return { state: next, reply: { ok: true, workspace: describe(next, ctx, user, input.page) } }
 }
 module.exports = { actions, requestWork, grantFor }

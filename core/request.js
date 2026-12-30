@@ -26,6 +26,7 @@ const fields = {
   apply: ['name'],
   member: ['userId', 'status', 'roles', 'qualifications'],
   read: [],
+  maintain: [],
 }
 
 // Protocol shared by the standalone simulator, the local app and CloudBase.
@@ -52,7 +53,7 @@ function request(state, ctx, input) {
     'UNKNOWN',
     '不支持此操作',
   )
-  const scoped = !['apply', 'member', 'read', 'create'].includes(type)
+  const scoped = !['apply', 'member', 'read', 'create', 'maintain'].includes(type)
   keys(input, ['type', 'requestId', ...(scoped ? ['eventId'] : []), 'token', ...fields[type]], '操作')
   if (scoped) ensure(typeof input.eventId === 'string', 'INVALID', '请选择活动')
   for (const key of ['userId', 'eventId'])

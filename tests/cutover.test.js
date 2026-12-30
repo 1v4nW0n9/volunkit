@@ -516,3 +516,72 @@ test('old project pointers are readable and subsequent saves update only changed
   assert.deepEqual(writes, ['project_live_0', 'deployment'])
   assert.deepEqual((await c.admin('workspaceExport')).project, full.workspace.project)
 })
+test('activity ledgers spill, preserve audit replays, fail closed, and compact without losing unread mail or hours', async () => {
+  const c = cloud()
+  await c.admin('workspaceInstall', { project: sample() })
+  const state = c.docs().get('deployment').state
+  const id = who('one')
+  for (let i = 0; i < 800; i++) {
+    state.audit.push({
+      at: NOW,
+      revision: i,
+      requestId: 'old-request-' + i,
+      actorId: id,
+      type: 'read',
+      target: null,
+      result: { ok: true },
+      subject: null,
+      extra: 'x'.repeat(20),
+    })
+    state.messages.push({
+      id: 'msg' + i,
+      to: id,
+      read: false,
+      title: '提醒',
+      body: '未读内容'.repeat(12),
+      at: NOW,
+      eventId: null,
+    })
+    state.records.push({
+      userId: id,
+      minutes: 1,
+      number: 'TEST-' + i,
+      name: '代号',
+      title: '课程'.repeat(12),
+      template: '试点',
+      startsAt: NOW,
+      checkedAt: NOW,
+      approvedAt: NOW,
+      cardName: '活动',
+    })
+  }
+  const result = await c.ok('one', 'apply', { name: '成员', requestId: 'repeatable' })
+  assert.equal(result.view.totalMinutes, 800)
+  assert.equal(result.view.unread, 800)
+  for (const name of ['audit', 'messages', 'records']) assert.ok(c.docs().has('project_' + name + '_0'))
+  assert.equal((await c.ok('one', 'apply', { name: '成员', requestId: 'repeatable' })).replayed, true)
+  assert.equal((await c.send('one', 'apply', { name: '其他', requestId: 'repeatable' })).code, 'REPLAY')
+  assert.equal((await c.ok('two', 'view')).view.unread, 0)
+  const saved = c.docs().get('project_records_0')
+  c.docs().delete('project_records_0')
+  assert.equal((await c.send('one', 'view')).code, 'STORAGE')
+  c.docs().set('project_records_0', saved)
+  c.hits.length = 0
+  await c.admin('workspaceView')
+  assert.equal(c.hits.includes('get:project_messages_0'), false)
+  assert.equal(c.hits.includes('get:project_records_0'), false)
+  assert.equal((await c.send('one', 'maintain')).code, 'FORBIDDEN')
+  c.tick(26)
+  await c.admin('maintain')
+  assert.ok(!c.docs().has('project_audit_0'))
+  assert.ok(c.docs().get('deployment').state.auditSummary.count >= 800)
+  const kept = await c.ok('one', 'view')
+  assert.equal(kept.view.unread, 800)
+  assert.equal(kept.view.totalMinutes, 800)
+  assert.equal(kept.view.messages[0].id, 'msg0')
+  const read = await c.ok('one', 'read')
+  assert.equal(read.view.messages.length, 20)
+  assert.equal(read.view.unread, 0)
+  assert.ok(!c.docs().has('project_messages_0'))
+  assert.equal((await c.ok('one', 'view')).view.totalMinutes, 800)
+})

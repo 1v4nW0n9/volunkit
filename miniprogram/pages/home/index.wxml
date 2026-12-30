@@ -11,6 +11,7 @@
   <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
   <view wx:elif="{{!view}}" class="empty">正在同步…</view>
   <block wx:else>
+    <view class="warning" wx:if="{{view.storage.warning}}">{{view.storage.reserved ? '已预留收尾空间，暂停新活动、申请和报名。取消、签到与核时仍可办理。' : '云端用量达到 70%，请提前备份和迁移。'}}</view>
     <block wx:if="{{tab === 'events'}}">
       <view class="welcome" wx:if="{{team.theme.layout==='cover'}}">
         <image class="hero" mode="aspectFill" src="{{cover}}"/>
@@ -77,9 +78,10 @@
         <button wx:if="{{view.canWork}}" class="soft space" bindtap="project">协作项目与任务</button>
         <block wx:if="{{view.me.admin}}">
           <button class="soft space" bindtap="members">成员与资质管理 · {{view.applications}} 待审</button>
+          <button wx:if="{{view.storage}}" class="soft gap" bindtap="maintain">整理活动记录</button>
           <button class="soft gap" bindtap="report">导出已核定记录</button>
           <view class="sub gap" wx:if="{{view.storage}}">主文档 {{view.storage.usedKiB}} / {{view.storage.limitKiB}} KiB · 协作项目 {{view.storage.projectKiB}} / {{view.storage.projectLimitKiB}} KiB</view>
-          <view class="warning" wx:if="{{view.storage.warning}}">已超过试点容量的 70%，请尽快备份并迁移。达到上限后将无法写入。</view>
+          <view class="sub" wx:if="{{view.storage.journalsKiB}}">审计 {{view.storage.journalsKiB[0]}} · 消息 {{view.storage.journalsKiB[1]}} · 工时 {{view.storage.journalsKiB[2]}} KiB，单类上限 2048 KiB</view>
         </block>
       </view>
       <view class="title section">服务记录</view>

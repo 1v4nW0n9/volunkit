@@ -33,7 +33,7 @@
         <view class="sub">{{batch.done}} / {{batch.ready}} 已完成 · {{batch.issues}} 待核对 · {{batch.waiting}} 候补</view>
         <button class="soft space" bindtap="backup">导出完整项目 · 第 {{batch.revision}} 版</button>
         <view class="sub gap" wx:if="{{workspace.storage}}">协作项目 {{workspace.storage.projectKiB}} / {{workspace.storage.projectLimitKiB}} KiB · 主文档 {{workspace.storage.usedKiB}} / {{workspace.storage.limitKiB}} KiB</view>
-        <view class="warning" wx:if="{{workspace.storage.warning}}">容量已超过 70%，请提前备份和迁移。</view>
+        <view class="warning" wx:if="{{workspace.storage.warning}}">{{workspace.storage.reserved ? '已预留收尾空间，暂停新活动、申请和报名。' : '容量达到 70%，请提前备份和迁移。'}}</view>
         <view class="tiny gap" wx:if="{{workspace.previous}}">已接收 {{workspace.previous.id}}</view>
         <view wx:if="{{workspace.undo}}" class="space">
           <view class="sub">首次授权、迁出或修改前，可撤回本次迁入。</view>

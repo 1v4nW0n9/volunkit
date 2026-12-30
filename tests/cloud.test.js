@@ -399,3 +399,50 @@ test('conflict retry budget is explicit, bounded and never treats other database
   assert.equal(attempts.length, previous + 1)
   assert.equal(c.data(), null)
 })
+test('at 90% new reservations and applications stop but release, check-in, settlement and closing remain writable', async () => {
+  const f = fixture(),
+    token = f.open()
+  f.reserve(token, 'family')
+  const id = (name) => accountId(APPID, name)
+  const state = JSON.parse(
+    JSON.stringify(f.state(), (k, v) =>
+      ['id', 'userId', 'ownerId', 'actorId', 'by', 'to'].includes(k) &&
+      ['owner', 'member', 'family'].includes(v)
+        ? id(v)
+        : v,
+    ),
+  )
+
+  state.padding = 'x'.repeat(Math.floor(MAX_BYTES * 0.9) - JSON.stringify(state).length)
+  const c = cloudFixture(state)
+  const act = (actor, type, other = {}) =>
+    c.call(actor, { type, eventId: f.family, requestId: 'request-' + type, ...other })
+  assert.equal(
+    (await c.call('x', { type: 'apply', name: '明月', requestId: 'join-once' })).code,
+    'LIMIT',
+  )
+  assert.equal((await act('x', 'book', { token, name: '家庭', adults: 1, children: 1 })).code, 'LIMIT')
+  assert.equal(
+    (
+      await c.call('owner', {
+        type: 'create',
+        templateId: 'family_tour',
+        start: '2027-04-10 09:00',
+        title: '活动',
+        location: '南门',
+        requestId: 'create-new',
+      })
+    ).code,
+    'LIMIT',
+  )
+  assert.ok((await act('family', 'release')).ok)
+  c.clock(state.events.find((e) => e.id === f.family).startsAt)
+  const start = await act('owner', 'start')
+  assert.ok(start.ok, start.message)
+  const code = start.view.events.find((e) => e.id === f.family).checkin.code
+  assert.ok((await act('member', 'checkin', { code })).ok)
+  assert.ok((await act('owner', 'settle', { userId: id('member'), minutes: 80 })).ok)
+  assert.ok((await act('owner', 'close')).ok)
+  assert.equal(c.data().state.records[0].minutes, 80)
+  assert.ok((await c.call('operator', { type: 'view' })).view.storage.reserved)
+})

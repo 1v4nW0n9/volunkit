@@ -102,7 +102,13 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
         return data.state
       }
       const hydrate = async (source, stored) => {
-        if (!workspace) return stored
+        const slots = []
+        if (!readOnly(input?.type) || (input.type === 'workspaceView' && admin)) slots.push('audit')
+        if (!workspace) {
+          if (input?.type !== 'projectExport') slots.push('records')
+          if (!['projectExport', 'report'].includes(input?.type)) slots.push('messages')
+          return expand(source, appId, snapshot(stored), slots)
+        }
         if (!admin) {
           ensure(
             ['workspaceView', 'workspaceAct'].includes(input.type),
@@ -117,7 +123,9 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
             '请联系项目管理员分配任务范围',
           )
         }
-        return expand(source, appId, snapshot(stored), input.type === 'workspaceUndo')
+        slots.push('live')
+        if (input.type === 'workspaceUndo') slots.push('undo')
+        return expand(source, appId, snapshot(stored), slots)
       }
       if (readOnly(input?.type)) {
         const { stored, state } = await consistentRead(db, load, hydrate)
@@ -129,7 +137,7 @@ function handler({ db, appId, config, getContext, adminIds, clock = Date.now }) 
         const stored = await load(tx)
         const current = await hydrate(tx, stored)
         const { state, reply } = request(current, context(), input)
-        const latest = state !== current ? await save(tx, appId, stored, state) : stored
+        const latest = state !== current ? await save(tx, appId, stored, state, input.type) : stored
         return withUsage(latest, reply)
       })
     } catch (error) {

@@ -498,3 +498,55 @@ test('activity exports split more than 500 confirmed volunteers across simultane
   )
   assert.equal(b.shifts[1].slots[0].person, 501)
 })
+test('activity replay compares all parameters and ignores object key order', () => {
+  const f = fixture(),
+    token = f.open()
+  const values = { token, name: '小禾', adults: 1, children: 1 }
+  const send = (fields) => f.act('guest', 'book', fields, f.family, 'same-request')
+  send(values)
+  assert.ok(send({ children: 1, adults: 1, name: '小禾', token }).replayed)
+  f.throws(() => send({ ...values, children: 2 }), 'REPLAY')
+  f.throws(() => send({ ...values, name: '他人' }), 'REPLAY')
+  assert.equal(JSON.stringify(f.state().audit).includes(token), false)
+})
+test('admission has a bounded pending queue and summarizing old activity history retains unread messages', () => {
+  const f = fixture(),
+    state = f.state()
+  state.members = state.members.filter((m) => m.status !== 'applying')
+  for (let i = 0; i < 100; i++)
+    state.members.push({
+      id: 'waiting-' + i,
+      status: 'applying',
+      roles: [],
+      name: '等待',
+      qualifications: {},
+    })
+  f.throws(() => f.send('extra', 'apply', { name: '新增' }), 'PENDING_LIMIT')
+  f.change('waiting-0', { status: 'declined' })
+  const old = f.state()
+  old.messages = Array.from({ length: 80 }, (_, i) => ({
+    id: 'm' + i,
+    to: 'visitor',
+    at: f.now(),
+    read: i !== 79,
+  }))
+  old.audit.push({
+    at: f.now() - 1000 * 60 * 60 * 49,
+    type: 'enroll',
+    actorId: 'former',
+    requestId: 'long-ago',
+    revision: 0,
+    result: { ok: true },
+  })
+  const r = f.send('extra', 'apply', { name: '新增' }, 'join-most-recent')
+  assert.ok(r.ok)
+  assert.ok(f.send('extra', 'apply', { name: '新增' }, 'join-most-recent').replayed)
+  assert.equal(
+    f.state().audit.some((a) => a.requestId === 'long-ago'),
+    false,
+  )
+  assert.ok(f.state().auditSummary.count >= 1)
+  assert.equal(f.state().messages.filter((m) => m.read).length, 20)
+  assert.equal(f.state().messages.find((m) => m.id === 'm79').read, false)
+  assert.ok(f.state().messages.some((m) => m.id === 'm0'))
+})

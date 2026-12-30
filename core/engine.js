@@ -1,3 +1,4 @@
+const { replay, record } = require('./history')
 const {
   ensure,
   copy,
@@ -497,8 +498,17 @@ const handlers = {
 
 function dispatch(state, ctx, cmd) {
   const user = userFor(state, ctx)
+  if (cmd.type === 'maintain') {
+    requireAdmin(user)
+    return {}
+  }
   if (cmd.type === 'apply') {
     ensure(['visitor', 'declined'].includes(user.status), 'STAGE', '请勿重复申请')
+    ensure(
+      state.members.filter((m) => m.status === 'applying').length < 100,
+      'PENDING_LIMIT',
+      '待审申请已达 100 人，请先联系管理员审核',
+    )
     const member = {
       id: user.id,
       name: text(cmd.name, '成员称呼', 20),
@@ -530,15 +540,8 @@ function execute(original, ctx, cmd) {
   checkContext(original, ctx)
   object(cmd, '请求')
   ensure(typeof cmd.type === 'string', 'INVALID', '请选择操作')
-  const id = cmd.requestId
-  ensure(typeof id === 'string' && /^[a-zA-Z0-9_-]{8,80}$/.test(id), 'INVALID', '无效的请求编号')
-  const prior = original.audit.find((a) => a.actorId === ctx.actorId && a.requestId === id)
+  const { before: prior, digest } = replay(original, ctx, cmd)
   if (prior) {
-    ensure(
-      prior.type === cmd.type && prior.target === (cmd.eventId || null),
-      'REPLAY',
-      '请为新操作生成新请求编号',
-    )
     return { state: original, result: copy(prior.result), replayed: true }
   }
   if (cmd.type === 'read' && !original.messages.some((m) => m.to === ctx.actorId && !m.read)) {
@@ -548,17 +551,7 @@ function execute(original, ctx, cmd) {
   for (const event of state.events) reconcile(state, ctx, event)
   const result = { ok: true, ...dispatch(state, ctx, cmd) }
   for (const event of state.events) reconcile(state, ctx, event)
-  state.revision++
-  state.audit.push({
-    at: ctx.now,
-    revision: state.revision,
-    requestId: id,
-    actorId: ctx.actorId,
-    type: cmd.type,
-    target: cmd.eventId || null,
-    subject: cmd.userId || null,
-    result: copy(result),
-  })
+  record(state, ctx, cmd, digest, copy(result))
   return { state, result, replayed: false }
 }
 

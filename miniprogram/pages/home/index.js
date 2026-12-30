@@ -59,6 +59,17 @@ Page({
     this.setData({ tab: 'events', filter: 'all' })
     return this.refresh()
   },
+  async maintain() {
+    if (
+      await ask(
+        '整理活动记录',
+        '汇总超过 24 小时的操作记录，保留每人最近 20 条、全队最多 200 条已读消息。保留未读通知和全部工时。请先备份云端数据。',
+        '整理',
+      )
+    ) {
+      return app.run(this, { type: 'maintain' }, '已整理活动记录')
+    }
+  },
   async report() {
     if (typeof wx.shareFileMessage !== 'function')
       return app.error(this, '当前微信版本不支持转发文件，请升级后重试')

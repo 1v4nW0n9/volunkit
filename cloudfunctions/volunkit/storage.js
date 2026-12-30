@@ -14,7 +14,26 @@ const sizeOf = (data) => Buffer.byteLength(JSON.stringify(data))
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const ref = (source, id = 'deployment') => source.collection(COLLECTION).doc(id)
 const part = (slot, i) => 'project_' + slot + '_' + i
-const slots = (state) => ({ live: state.workspace, undo: state.workspace?.undo?.previous })
+const journals = ['audit', 'messages', 'records']
+const slotNames = ['live', 'undo', ...journals]
+function field(state, slot) {
+  if (slot === 'live') return [state.workspace, 'project']
+  if (slot === 'undo') return [state.workspace?.undo?.previous, 'project']
+  return [state, slot]
+}
+function contents(state, slot) {
+  const [record, key] = field(state, slot)
+  return record?.[key]
+}
+function assign(state, slot, value) {
+  const [record, key] = field(state, slot)
+  record[key] = value
+}
+// Messages are newest first in memory. Persist them oldest first so an
+// append does not change all previous chunks.
+function diskOrder(slot, value) {
+  return slot === 'messages' ? value.slice().reverse() : value
+}
 function pointer(value) {
   if (value?.format !== FORMAT && value?.format !== LEGACY) return null
   ensure(
@@ -32,10 +51,9 @@ function pointer(value) {
   )
   return value
 }
-async function expand(source, appId, state, includeUndo = false) {
-  for (const [slot, record] of Object.entries(slots(state))) {
-    if (slot === 'undo' && !includeUndo) continue
-    const meta = pointer(record?.project)
+async function expand(source, appId, state, slots = slotNames) {
+  for (const slot of slots) {
+    const meta = pointer(contents(state, slot))
     if (!meta) continue
     const chunks = []
     for (let i = 0; i < meta.count; i++) {
@@ -65,7 +83,9 @@ async function expand(source, appId, state, includeUndo = false) {
       'STORAGE',
       '项目分片校验失败，请刷新后核对备份',
     )
-    record.project = JSON.parse(bytes.toString('utf8'))
+    const value = JSON.parse(bytes.toString('utf8'))
+    ensure(!journals.includes(slot) || Array.isArray(value), 'STORAGE', '独立记录格式异常')
+    assign(state, slot, diskOrder(slot, value))
   }
   return state
 }
@@ -82,16 +102,26 @@ function encode(appId, input, previous) {
   const state = snapshot(input)
   const data = { appId, state }
   const writes = []
-  for (const [slot, record] of Object.entries(slots(state))) {
-    if (!record || pointer(record.project)) continue
-    const bytes = Buffer.from(JSON.stringify(record.project))
-    ensure(bytes.length <= PROJECT_LIMIT, 'LIMIT', '协作项目超过 2 MiB，请继续使用独立网页或离线工具')
-    if (sizeOf(data) <= MAX_BYTES * 0.7) continue
+  for (const slot of [...journals, 'live', 'undo']) {
+    const value = contents(state, slot)
+    if (!value || pointer(value)) continue
+    const bytes = Buffer.from(JSON.stringify(diskOrder(slot, value)))
+    if (journals.includes(slot)) {
+      ensure(
+        bytes.length <= PROJECT_LIMIT,
+        'LIMIT',
+        '审计、消息或服务记录已达单类 2 MiB 上限，请先备份并归档',
+      )
+      if (bytes.length <= 96 * 1024) continue
+    } else {
+      ensure(bytes.length <= PROJECT_LIMIT, 'LIMIT', '协作项目超过 2 MiB，请继续使用独立网页或离线工具')
+      if (sizeOf(data) <= MAX_BYTES * 0.7) continue
+    }
     const digest = sha256(bytes)
     const count = Math.ceil(bytes.length / CHUNK)
-    const before = pointer(previous[slot]?.project)
+    const before = pointer(contents(previous, slot))
     const parts = []
-    record.project = { format: FORMAT, digest, count, bytes: bytes.length, parts }
+    assign(state, slot, { format: FORMAT, digest, count, bytes: bytes.length, parts })
     for (let i = 0; i < count; i++) {
       const chunk = bytes.subarray(i * CHUNK, (i + 1) * CHUNK)
       const hash = sha256(chunk)
@@ -106,12 +136,19 @@ function encode(appId, input, previous) {
   ensure(sizeOf(data) <= MAX_BYTES, 'LIMIT', '活动与权限记录已达试点上限，请联系维护人备份并迁移')
   return { data, writes }
 }
-async function save(tx, appId, stored, updated) {
-  const { data, writes } = encode(appId, updated, slots(stored))
-  const after = slots(data.state)
-  for (const [slot, record] of Object.entries(slots(stored))) {
-    const before = pointer(record?.project)
-    const now = pointer(after[slot]?.project)
+const growth = new Set(['apply', 'create', 'resubmit', 'book', 'enroll', 'assign'])
+async function save(tx, appId, stored, updated, type) {
+  const { data, writes } = encode(appId, updated, stored)
+  if (growth.has(type)) {
+    ensure(
+      !usage(appId, stored).reserved && !usage(appId, data.state).reserved,
+      'LIMIT',
+      '已预留收尾空间，暂不接受新申请、活动和报名，请联系管理员备份迁移',
+    )
+  }
+  for (const slot of slotNames) {
+    const before = pointer(contents(stored, slot))
+    const now = pointer(contents(data.state, slot))
     for (let i = now?.count || 0; i < (before?.count || 0); i++) await ref(tx, part(slot, i)).remove()
   }
   for (const row of writes) await ref(tx, row.id).set({ data: row.data })
@@ -120,6 +157,8 @@ async function save(tx, appId, stored, updated) {
 }
 function usage(appId, state) {
   const bytes = sizeOf({ appId, state })
+  const logs = journals.map((slot) => pointer(state[slot])?.bytes ?? sizeOf(state[slot] || []))
+  const reserved = bytes >= MAX_BYTES * 0.85 || logs.some((n) => n >= PROJECT_LIMIT * 0.85)
   const project = state.workspace?.project
   const p = project ? (pointer(project)?.bytes ?? sizeOf(project)) : 0
   return {
@@ -127,7 +166,10 @@ function usage(appId, state) {
     limitKiB: MAX_BYTES / 1024,
     projectKiB: Math.ceil(p / 1024),
     projectLimitKiB: PROJECT_LIMIT / 1024,
-    warning: bytes >= MAX_BYTES * 0.7 || p >= PROJECT_LIMIT * 0.7,
+    reserved,
+    journalsKiB: logs.map((n) => Math.ceil(n / 1024)),
+    warning:
+      bytes >= MAX_BYTES * 0.7 || p >= PROJECT_LIMIT * 0.7 || logs.some((n) => n >= PROJECT_LIMIT * 0.7),
   }
 }
 module.exports = {
