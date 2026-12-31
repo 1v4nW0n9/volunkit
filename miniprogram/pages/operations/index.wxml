@@ -1,0 +1,260 @@
+<template name="pager">
+  <view wx:if="{{list.pages>1}}" class="between space">
+    <button class="soft small" data-key="{{name}}" data-index="{{list.page-1}}" disabled="{{busy || list.page===0}}" bindtap="page">上一页</button>
+    <text class="sub">{{list.page+1}} / {{list.pages}} · {{list.total}} 条</text>
+    <button class="soft small" data-key="{{name}}" data-index="{{list.page+1}}" disabled="{{busy || list.page+1>=list.pages}}" bindtap="page">下一页</button>
+  </view>
+</template>
+<view class="page" style="{{theme}}">
+  <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
+  <view wx:elif="{{!org}}" class="empty">正在核对组织权限…</view>
+  <view wx:elif="{{!org.ready}}" class="panel">
+    <view class="title">启用组织运营</view>
+    <view class="tiny account gap">{{org.me.id}}</view>
+    <block wx:if="{{org.initialize}}">
+      <view class="sub space">请先核对备份。系统保留原有的 {{org.legacyCount}} 名业务管理员，并把领队和转发人转为岗位任职。只有上方指定账号成为超级管理员。</view>
+      <view class="sub gap">原活动保留发起时的审批规则。此后通过成员页任免管理员，部署配置不再授权。</view>
+      <button class="btn space" disabled="{{busy}}" bindtap="initialize">核对并启用</button>
+    </block>
+    <view class="sub space" wx:else>请联系部署方指定首任超级管理员。</view>
+  </view>
+  <block wx:else>
+    <view class="panel">
+      <view class="between"><text class="title">{{org.name}}</text><text class="tag">长期项目</text></view>
+      <view class="sub gap">{{org.startedAt}} 起 · 规则 v{{org.policyVersion}} · 版本 {{org.version}}</view>
+      <view class="strong space">{{org.me.name || '未登记称呼'}}{{org.me.superAdmin?' · 超级管理员':''}}</view>
+      <view class="tiny account">{{org.me.id}}</view>
+      <view class="sub gap">{{org.me.status==='active'?'在册':'未在册'}} · {{org.me.admin?'业务管理生效':'无有效业务管理权限'}}</view>
+      <button wx:if="{{org.me.admin || org.me.superAdmin}}" class="link" bindtap="members">成员与资质管理 ›</button>
+    </view>
+    <view class="panel" wx:if="{{org.recovery}}">
+      <view class="title">部署方应急恢复</view>
+      <view class="warning">仅在原管理人失联并已完成线下授权核对时接管。恢复会结束原任的管理权限。</view>
+      <button class="negative" bindtap="transfer" data-type="opsRecover" disabled="{{busy}}">核对应急授权</button>
+    </view>
+    <view class="warning" wx:if="{{org.expiredOffer}}">超级管理员移交 #{{org.expiredOffer}} 已过期，管理权未变。下次办理组织事务时将记录过期结果并通知双方。</view>
+    <view class="panel" wx:if="{{org.offer}}">
+      <view class="title">超级管理员移交</view>
+      <view class="strong space">{{org.offer.fromName}} → {{org.offer.toName}}</view>
+      <view class="tiny account">{{org.offer.from}} → {{org.offer.to}}</view>
+      <view class="sub gap">接收前权限不变。移交有效至 {{org.offer.until}}。</view>
+      <button wx:if="{{org.offer.to===org.me.id}}" class="btn space" bindtap="transfer" data-type="opsAccept" disabled="{{busy}}">核对并接收</button>
+      <button wx:else class="negative space" bindtap="transfer" data-type="opsCancel" disabled="{{busy}}">取消移交</button>
+    </view>
+    <form wx:if="{{org.founder}}" bindsubmit="register" class="panel">
+      <view class="title">首次建队登记</view>
+      <view class="sub gap">仅限首任管理人在空白团队办理一次。请先登记自己，专业资质由他人核验。</view>
+      <label class="field">我的称呼<input name="name" maxlength="20" placeholder="填写组织能识别的称呼"/></label>
+      <checkbox-group name="roles" class="checks">
+        <label><checkbox value="owner" color="{{team.theme.primary}}"/>兼任{{team.terms.owner}}</label>
+        <label><checkbox value="publisher" color="{{team.theme.primary}}"/>兼任{{team.terms.publisher}}</label>
+      </checkbox-group>
+      <button class="btn space" form-type="submit" disabled="{{busy}}">登记在册</button>
+    </form>
+    <view class="tabs">
+      <button wx:for="{{tabs}}" wx:key="id" class="{{tab===item.id?'active':''}}" data-id="{{item.id}}" bindtap="tab">{{item.name}}</button>
+    </view>
+    <block wx:if="{{tab==='positions'}}">
+      <view class="sub space">岗位决定能办哪些事。资质或任期到期后暂停履职，任职本身不产生工时。</view>
+      <view class="panel space" wx:for="{{org.positions}}" wx:key="id">
+        <view class="between"><view class="title">{{item.name}}</view><text class="tag" wx:if="{{item.mine}}">{{item.mine}}</text></view>
+        <view class="sub gap">有效 {{item.valid}} · 最低 {{item.minimum}} · 占用 {{item.reserved}} / {{item.maximum || '不限'}}</view>
+        <view class="sub gap">{{item.requiresLabel}} · {{item.termDays?item.termDays+' 天':'长期'}}</view>
+        <view class="sub">{{item.routeLabel}} · {{item.approval}}办理</view>
+        <view class="sub" wx:if="{{item.expires}}">我的任期至 {{item.expires}}</view>
+        <view class="warning" wx:if="{{item.missing || item.due}}">缺 {{item.missing}} 人 · 30 天内 {{item.due}} 人任满</view>
+        <view class="warning" wx:if="{{item.unavailable}}">暂无其他合格审批人，申请将保持待审。</view>
+        <view class="actions" wx:if="{{item.pending || item.canApply || item.canAppoint}}">
+          <button wx:if="{{item.pending}}" class="soft small" data-action="opsWithdraw" data-id="{{item.id}}" bindtap="position" disabled="{{busy}}">撤回申请</button>
+          <button wx:if="{{item.canApply}}" class="btn small" data-action="opsApply" data-id="{{item.id}}" bindtap="position" disabled="{{busy}}">{{item.renew?(item.self?'办理续任':'申请续任'):(item.self?'认领岗位':'申请任职')}}</button>
+          <button wx:if="{{item.canAppoint && item.id!=='admin'}}" class="soft small" data-action="opsAppoint" data-id="{{item.id}}" bindtap="position" disabled="{{busy}}">指定任命</button>
+          <button wx:if="{{item.canAppoint && item.id==='admin'}}" class="soft small" bindtap="members">选择成员任免</button>
+        </view>
+      </view>
+    </block>
+    <block wx:elif="{{tab==='terms'}}">
+      <view class="panel" wx:if="{{org.me.superAdmin && !org.founder}}">
+        <button class="link" bindtap="importPanel">{{importing?'收起名册导入':'导入已核验名册 ›'}}</button>
+        <block wx:if="{{importing}}">
+          <view class="sub gap">先线下核验身份和原始凭证。只能给其他新成员登记，资质到期日按北京时间。</view>
+          <button class="link" bindtap="toggleBatch">{{batch?'切换到逐人登记':'切换到批量导入'}}</button>
+          <form wx:if="{{!batch}}" bindsubmit="verified">
+            <label class="field">成员内部账号标识<input name="userId" maxlength="64" placeholder="由本人从「我的」复制"/></label>
+            <label class="field">成员称呼<input name="name" maxlength="20"/></label>
+            <label class="field">核验依据编号<input name="basis" maxlength="80" placeholder="只填内部编号，不填证件号码"/></label>
+            <view wx:for="{{certs}}" wx:key="id">
+              <view class="line"><text>{{item.name}}</text><switch color="{{team.theme.primary}}" checked="{{item.checked}}" data-index="{{index}}" bindchange="certificate"/></view>
+              <view class="row" wx:if="{{item.checked}}">
+                <picker class="grow" mode="date" value="{{item.date}}" data-index="{{index}}" bindchange="expiry"><view class="picker">{{item.date || '长期有效'}}</view></picker>
+                <button wx:if="{{item.date}}" class="link" data-index="{{index}}" bindtap="expiry">清除到期日</button>
+              </view>
+            </view>
+            <button class="btn space" form-type="submit" disabled="{{busy}}">核对并登记</button>
+          </form>
+          <block wx:else>
+          <view class="sub gap">粘贴 JSON 数组，每条含 userId、name、qualifications、basis。每次最多 20 人，不含本人和现有成员。依据只写核验编号。</view>
+          <label class="field">已核实档案<textarea maxlength="40000" value="{{roster}}" bindinput="rosterText" placeholder="请勿粘贴联系方式或证件"/></label>
+          <button class="soft space" bindtap="importRoster" disabled="{{busy}}">核对名册</button>
+          </block>
+        </block>
+      </view>
+      <view class="h2 space">待我复核 · {{org.applications.total}}</view>
+      <view class="panel" wx:for="{{org.applications.rows}}" wx:key="index">
+        <view class="strong">{{item.name}} · {{item.positionName}}</view>
+        <view class="tiny account">{{item.userId}}</view>
+        <view class="sub gap">{{item.at}} · {{item.renew?'续任 · ':''}}{{item.problem || '资质符合'}}</view>
+        <view class="actions">
+          <button class="soft small" data-index="{{index}}" bindtap="decide" data-accept="no" disabled="{{busy}}">退回</button>
+          <button class="btn small" data-index="{{index}}" bindtap="decide" data-accept="yes" disabled="{{busy || item.problem}}">通过任职</button>
+        </view>
+      </view>
+      <template is="pager" data="{{list:org.applications,name:'applications',busy:busy}}"/>
+      <view class="h2 space">可见任职 · {{org.terms.total}}</view>
+      <view class="panel" wx:for="{{org.terms.rows}}" wx:key="index">
+        <view class="strong">{{item.name}} · {{item.positionName}}</view>
+        <view class="tiny account">{{item.userId}}</view>
+        <view class="sub gap">{{item.since}} 起 · {{item.until}}</view>
+        <view class="sub gap">{{item.reason || '在任'}}{{item.steward?' · 超级管理员':''}}</view>
+        <view class="actions">
+          <button class="soft small" data-text="{{item.userId}}" bindtap="copy">复制账号</button>
+          <button wx:if="{{org.coordinate && item.assignable}}" class="btn small" data-index="{{index}}" bindtap="assign" disabled="{{busy}}">分派任务</button>
+          <button wx:if="{{item.renewable && !item.reason}}" class="soft small" data-index="{{index}}" bindtap="renew" disabled="{{busy}}">续任</button>
+          <button wx:if="{{item.revocable}}" class="negative small" data-index="{{index}}" bindtap="revoke" disabled="{{busy}}">解除任职</button>
+        </view>
+      </view>
+      <template is="pager" data="{{list:org.terms,name:'terms',busy:busy}}"/>
+    </block>
+    <block wx:elif="{{tab==='tasks'}}">
+      <view class="sub space">只显示未结任务。接单后提交结果，须由其他获授权人员核定。{{org.coordinate?'可在任职页分派新任务。':''}}</view>
+      <view class="panel empty" wx:if="{{!org.tasks.total}}">暂无待办任务</view>
+      <view class="panel space" wx:for="{{org.tasks.rows}}" wx:key="id">
+        <view class="title">{{item.title}}</view>
+        <view class="sub gap">{{item.positionName}} · {{item.name}} · {{item.statusLabel}}</view>
+        <view class="tiny">{{item.time}} 分派</view>
+        <view class="warning" wx:if="{{item.unavailable}}">{{item.status==='submitted'?'原任职已失效，已提交的成果仍可独立核定。':'原任职已失效，请联系协调人核对资质或重新分派。'}}</view>
+        <view class="sub gap" wx:if="{{item.feedback}}">退回原因 · {{item.feedback}}</view>
+        <view class="sub gap" wx:if="{{item.status==='submitted'}}">{{item.outcome}} · {{item.minutes}} 分钟</view>
+        <view class="actions" wx:if="{{item.mine && !item.unavailable && item.status!=='submitted'}}">
+          <button wx:if="{{item.status==='assigned'}}" class="btn small" bindtap="task" data-type="opsStartTask" data-index="{{index}}" disabled="{{busy}}">接单</button>
+          <button wx:else class="btn small" bindtap="task" data-type="opsSubmit" data-index="{{index}}" disabled="{{busy}}">提交结果</button>
+        </view>
+        <view class="actions" wx:if="{{org.coordinate && item.status!=='submitted'}}">
+          <button class="soft small" bindtap="task" data-type="opsReassign" data-index="{{index}}" disabled="{{busy}}">转派</button>
+          <button class="negative small" bindtap="task" data-type="opsCloseTask" data-index="{{index}}" disabled="{{busy}}">终止</button>
+        </view>
+        <view class="actions" wx:if="{{org.coordinate && !item.mine && item.status==='submitted'}}">
+          <button class="soft small" bindtap="task" data-type="opsVerify" data-index="{{index}}" data-decision="no" disabled="{{busy}}">退回</button>
+          <button class="btn small" bindtap="task" data-type="opsVerify" data-index="{{index}}" data-decision="yes" disabled="{{busy}}">核定工作</button>
+        </view>
+      </view>
+      <template is="pager" data="{{list:org.tasks,name:'tasks',busy:busy}}"/>
+    </block>
+<block wx:elif="{{tab==='log' && org.me.superAdmin && log}}">
+      <view class="sub space">仅超级管理员可见。核对操作人、对象和变更内容，请勿转发截图。</view>
+      <view class="panel space" wx:for="{{log.entries}}" wx:key="index">
+        <view class="strong">#{{item.index}} · {{item.title}} · {{item.result}}</view>
+        <view class="sub gap">{{item.time}}</view>
+        <view class="tiny account">操作人 {{item.actor}}</view>
+        <view class="tiny account">对象 {{item.target}}</view>
+        <view class="strong gap" wx:if="{{item.succession}}">{{item.succession}}</view>
+        <view class="tiny account" wx:if="{{item.parties}}">{{item.parties}}</view>
+        <view class="sub gap" wx:if="{{item.acknowledged}}">已另行确认 {{item.acknowledged}} 项规则变化</view>
+        <view class="code">变更前 {{item.before}}</view>
+        <view class="code">变更后 {{item.after}}</view>
+      </view>
+      <template is="pager" data="{{list:log,name:'log',busy:busy}}"/>
+    </block>
+    <block wx:elif="{{tab==='policy' && org.me.superAdmin && edit}}">
+      <view class="warning" wx:if="{{org.rebind}}">部署中的模板已变化。请核对新版本的审批方式，发布规则后才能使用新模板。</view>
+      <view class="panel">
+        <view class="title">组织审批规则</view>
+        <view class="sub gap">适用于新活动的内部招募。对外开放仍需满足人员配备和确认步骤。刷新或离开页面会清除草案。</view>
+        <label class="field">组织最低要求
+          <picker range="{{modes}}" range-key="name" value="{{edit.minimum}}" data-key="minimum" bindchange="mode"><view class="picker">{{modes[edit.minimum].name}}</view></picker>
+        </label>
+        <label class="field">默认审批
+          <picker range="{{modes}}" range-key="name" value="{{edit.defaultMode}}" data-key="defaultMode" bindchange="mode"><view class="picker">{{modes[edit.defaultMode].name}}</view></picker>
+        </label>
+      </view>
+      <view class="between section"><view class="h2">岗位与任职条件</view><button class="soft small" bindtap="addPost">新增岗位</button></view>
+      <view class="panel" wx:for="{{edit.posts}}" wx:key="id" wx:for-item="p">
+        <view class="between"><text class="strong">{{p.name}}</text><button class="link" data-index="{{index}}" bindtap="editPost">{{editing===index?'收起':'编辑'}}</button></view>
+        <view class="sub gap">{{p.permissionsLabel}} · {{p.routeLabel}}</view>
+        <view class="sub" wx:if="{{p.id==='admin'}}">业务管理可维护成员、复核活动、管理协作项目和核定运营任务。仅超级管理员能任免管理员。</view>
+        <block wx:if="{{editing===index}}">
+          <view class="tiny">标识 {{p.id}}</view>
+          <label class="field">岗位名称<input value="{{p.name}}" maxlength="24" data-index="{{index}}" data-key="name" bindblur="postField"/></label>
+          <block wx:if="{{!p.builtin}}">
+            <view class="field">岗位权限</view>
+            <checkbox-group class="checks" bindchange="postField" data-index="{{index}}" data-key="permissions">
+              <label wx:for="{{p.capabilities}}" wx:key="id"><checkbox value="{{item.id}}" checked="{{item.checked}}" color="{{team.theme.primary}}"/>{{item.name}}</label>
+            </checkbox-group>
+          </block>
+          <view class="field">必须同时具备的资质</view>
+          <checkbox-group class="checks" bindchange="postField" data-index="{{index}}" data-key="requires">
+            <label wx:for="{{p.certs}}" wx:key="id"><checkbox value="{{item.id}}" checked="{{item.checked}}" color="{{team.theme.primary}}"/>{{item.name}}</label>
+          </checkbox-group>
+          <block wx:if="{{p.id!=='admin'}}">
+            <label class="field">任职方式
+              <picker range="{{routes}}" range-key="name" value="{{p.routeIndex}}" data-index="{{index}}" data-key="route" bindchange="postField"><view class="picker">{{p.routeLabel}}</view></picker>
+            </label>
+            <label class="field">任免审批人
+              <picker range="{{p.appointments}}" range-key="name" value="{{p.approverIndex}}" data-index="{{index}}" data-key="approver" bindchange="postField"><view class="picker">{{p.approverLabel}}</view></picker>
+            </label>
+          </block>
+          <view class="row">
+            <label class="field grow">最低人数<input type="number" value="{{p.minimum}}" data-key="minimum" data-index="{{index}}" bindblur="postField"/></label>
+            <label class="field grow" wx:if="{{p.id!=='admin'}}">人数上限<input type="number" value="{{p.maximum || ''}}" placeholder="不限" data-key="maximum" data-index="{{index}}" bindblur="postField"/></label>
+          </view>
+          <label class="field">任期天数（0 表示长期）<input type="number" value="{{p.termDays}}" data-key="termDays" data-index="{{index}}" bindblur="postField"/></label>
+          <button class="negative space" wx:if="{{!p.builtin}}" data-index="{{index}}" bindtap="removePost">删除岗位</button>
+        </block>
+      </view>
+      <view class="h2 section">各模板内部发布</view>
+      <view class="sub gap">免审仅限发起时同时担任指定复核岗位的人员。任何人都不能审批自己的活动。</view>
+      <view wx:for="{{edit.rules}}" wx:for-item="r" wx:key="index" class="panel space">
+        <view class="strong">{{r.name}} · v{{r.version}}</view>
+        <label class="field">审批方式
+          <picker range="{{choices}}" range-key="name" value="{{r.mode}}" data-index="{{r.index}}" data-key="mode" bindchange="mode"><view class="picker">{{choices[r.mode].name}}</view></picker>
+        </label>
+        <block wx:for="{{r.fields}}" wx:key="key">
+          <label class="field" wx:if="{{item.visible}}">{{item.label}}
+            <picker range="{{item.options}}" range-key="name" value="{{item.value}}" data-rule="{{r.index}}" data-field="{{index}}" bindchange="binding"><view class="picker">{{item.title}}</view></picker>
+          </label>
+        </block>
+        <view class="sub space">{{r.description}}</view>
+      </view>
+      <view class="panel">
+        <view class="h2">复用配置</view>
+        <view class="sub gap">模板建议仅含模板标识、版本和审批方式。完整方案另含组织规则和岗位定义。两者都不包含人员、任职或授权。</view>
+        <view class="actions">
+          <button class="soft small" bindtap="copyPolicy" data-mode="hints">复制模板建议</button>
+          <button class="soft small" bindtap="copyPolicy" data-mode="policy">复制完整方案</button>
+        </view>
+        <label class="field">导入建议或完整方案<textarea value="{{source}}" bindinput="source" maxlength="65536" placeholder="粘贴 JSON，须符合本组织最低要求"/></label>
+        <button class="soft space" bindtap="importPolicy" disabled="{{busy || !source}}">载入草案</button>
+      </view>
+      <view class="warning" wx:if="{{edit.warning}}">{{edit.warning}}</view>
+      <view class="actions">
+        <button class="soft" bindtap="restoreDraft" disabled="{{busy}}">重置草案</button>
+        <button class="btn" bindtap="previewPolicy" disabled="{{busy || edit.warning}}">预览影响</button>
+      </view>
+      <view class="panel space" wx:if="{{preview}}">
+        <view class="title">核对本次变更</view>
+        <view class="sub gap" wx:for="{{preview.changes}}" wx:key="*this">{{item}}</view>
+        <view class="space" wx:for="{{preview.comparisons}}" wx:key="id">
+          <view class="strong">{{item.title}}</view>
+          <view class="sub gap">现行规则　{{item.previous}}</view>
+          <view class="sub gap">模板声明　{{item.declared}}</view>
+          <view class="sub gap">团队默认　{{item.teamDefault}}</view>
+          <view class="gap">拟生效　{{item.proposed}}</view>
+        </view>
+        <view class="warning" wx:for="{{preview.risks}}" wx:key="*this">{{item}}</view>
+        <view class="warning" wx:for="{{preview.warnings}}" wx:key="*this">{{item}}</view>
+        <view class="warning">任职暂停 {{preview.paused}} · 恢复 {{preview.restored}} · 有效业务管理员 {{preview.admins}}</view>
+        <view class="sub gap" wx:if="{{!preview.admins}}">将无人能办理日常管理。建议先安排符合新要求的管理员。</view>
+        <button class="btn space" bindtap="savePolicy" disabled="{{busy}}">确认发布规则</button>
+      </view>
+    </block>
+  </block>
+</view>

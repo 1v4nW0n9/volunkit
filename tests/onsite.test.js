@@ -304,3 +304,43 @@ test('administrator can review routine and emergency changes, replacements and l
   for (const id of ['guest', 'owner', 'publisher'])
     assert.throws(() => request(state, demoContext(f.config, id, f.now()), view), { code: 'FORBIDDEN' })
 })
+
+test('交接申请被替换、退回或因活动进度变化终止，申请双方有通知且旧表单失效', () => {
+  const f = fixture()
+  f.change('newcomer', { roles: ['owner'] })
+  f.change('publisher', { roles: ['publisher', 'owner'] })
+  const offer = { userId: 'newcomer', reason: '临时调整' }
+  f.act('owner', 'offerHandoff', offer)
+  const first = f.event('admin').handoff.version
+  const next = { userId: 'publisher', reason: '当班人员已调整' }
+  f.throws(() => f.act('owner', 'offerHandoff', next), 'STALE')
+  f.act('owner', 'offerHandoff', { ...next, proposal: first })
+  f.throws(() => f.act('admin', 'reviewHandoff', { proposal: first, accept: true }), 'STALE')
+  const second = f.event('admin').handoff.version
+  assert.notEqual(first, second)
+  assert.match(f.view('newcomer').messages[0].body, /交接申请已结束/)
+  f.act('admin', 'reviewHandoff', { proposal: second, accept: false })
+  assert.match(f.view('publisher').messages[0].body, /审批未通过/)
+  const rejected = f.event('admin')
+  assert.match(rejected.lastEndedHandoff, /审批未通过/)
+  assert.equal(f.event('publisher').lastEndedHandoff, undefined)
+  for (const proposal of [0, second])
+    f.throws(() => f.act('owner', 'offerHandoff', { ...offer, proposal }), 'STALE')
+  const ref = require('../client/submission').references(f.event(), 'offerHandoff', offer)
+  assert.ok(ref.proposal > second)
+  f.act('owner', 'offerHandoff', { ...offer, ...ref })
+  const third = f.event('admin').handoff.version
+  f.act('owner', 'cancel', { reason: '停办' })
+  const saved = f.state().events.find((e) => e.id === f.family)
+  assert.equal(saved.handoff, undefined)
+  assert.deepEqual(
+    saved.endedHandoffs.map((r) => [r.version, r.result]),
+    [
+      [first, 'replaced'],
+      [second, 'rejected'],
+      [third, 'stage_changed'],
+    ],
+  )
+  assert.match(f.view('newcomer').messages[0].body, /进度已变化/)
+  assert.equal(f.event('publisher').endedHandoffs, undefined)
+})

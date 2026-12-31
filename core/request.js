@@ -1,4 +1,7 @@
 const { keys, ensure, object } = require('./validate')
+const { needsOpsVersion } = require('./operations')
+const { actorFor } = require('./organization/authority')
+const { organizationOperations, operation } = require('./organization/request')
 const { requestedScreen } = require('./activity-pages')
 const { execute } = require('./engine')
 const { project, serviceReport } = require('./view')
@@ -8,11 +11,11 @@ const { actions, requestWork } = require('./work/wechat')
 
 const fields = {
   create: ['templateId', 'templateVersion', 'title', 'location', 'note', 'start', 'overrides'],
-  resubmit: ['title', 'location', 'note', 'start'],
-  review: ['accept', 'reason'],
+  resubmit: ['reviewVersion', 'title', 'location', 'note', 'start'],
+  review: ['reviewVersion', 'accept', 'reason'],
   cancel: ['reason'],
-  takeover: ['userId', 'previous', 'ownerVersion', 'reason'],
-  offerHandoff: ['userId', 'reason'],
+  takeover: ['proposal', 'userId', 'previous', 'ownerVersion', 'reason'],
+  offerHandoff: ['proposal', 'userId', 'reason'],
   reviewHandoff: ['proposal', 'accept'],
   substitute: ['userId', 'out', 'reason'],
   delay: ['until', 'reason'],
@@ -20,13 +23,13 @@ const fields = {
   backfill: ['userId', 'actual', 'reason'],
   begin: [],
   enroll: [],
-  decide: ['userId', 'accept'],
+  decide: ['userId', 'accept', 'participationId'],
   assign: ['userId'],
-  withdraw: [],
-  confirm: [],
+  withdraw: ['participationId'],
+  confirm: ['openingVersion'],
   book: ['name', 'adults', 'children', 'parties'],
-  deliver: ['bookingId', 'stage', 'note', 'confirmedBy', 'correct'],
-  release: [],
+  deliver: ['bookingId', 'receiptVersion', 'stage', 'note', 'confirmedBy', 'correct'],
+  release: ['bookingId'],
   start: [],
   openPaper: ['reason'],
   beginPaper: ['actual', 'reason'],
@@ -45,6 +48,8 @@ const fields = {
 function request(state, ctx, input) {
   object(input, '请求')
   const { type, token } = input
+  if (state.organization) ctx = { ...ctx, admin: actorFor(state, ctx).admin }
+  if (organizationOperations.includes(type)) return operation(state, ctx, input)
   if (archive.operations.includes(type)) return archive.archiveRequest(state, ctx, input)
   if (typeof type === 'string' && Object.prototype.hasOwnProperty.call(actions, type))
     return requestWork(state, ctx, input)
@@ -81,7 +86,14 @@ function request(state, ctx, input) {
   const scoped = !['apply', 'member', 'read', 'create', 'maintain'].includes(type)
   keys(
     input,
-    ['type', 'requestId', ...(scoped ? ['eventId', 'ownerVersion'] : []), 'token', ...fields[type]],
+    [
+      'type',
+      'requestId',
+      ...(scoped ? ['eventId', 'ownerVersion'] : []),
+      'token',
+      ...(needsOpsVersion(type) ? ['opsVersion'] : []),
+      ...fields[type],
+    ],
     '操作',
   )
   if (input.ownerVersion !== undefined)
@@ -111,6 +123,7 @@ function request(state, ctx, input) {
 }
 
 const operations = [
+  ...organizationOperations,
   ...archive.operations,
   ...Object.keys(fields),
   ...Object.keys(actions),

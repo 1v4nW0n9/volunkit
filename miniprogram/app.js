@@ -1,6 +1,17 @@
 const site = require('./site')
-const { connect, present, palette } = require('./client')
+const { connect, present, palette, needsOpsVersion } = require('./client')
 const team = site.config.team
+
+function blockStaleForm(page, cmd, code) {
+  if (cmd.type === 'view') return true
+  if (
+    code !== 'STALE' &&
+    !(needsOpsVersion(cmd.type) && ['FORBIDDEN', 'OWNER', 'NOT_FOUND'].includes(code))
+  )
+    return false
+  page.setData({ view: null, event: null, selected: null, original: null })
+  return true
+}
 
 App({
   site,
@@ -19,16 +30,18 @@ App({
     if (page.sending) return null
     page.sending = true
     page.setData({ busy: true })
+    if (page.data.view?.opsVersion && needsOpsVersion(cmd.type))
+      cmd = { opsVersion: page.data.view.opsVersion, ...cmd }
     if (
       page.screen &&
       !cmd.screen &&
-      !/^(?:workspace|archive|restoreEvent|report|projectExport)/.test(cmd.type)
+      !/^(?:ops|workspace|archive|restoreEvent|report|projectExport)/.test(cmd.type)
     )
       cmd = { ...cmd, screen: page.screen() }
     if (
       page.invitation &&
       cmd.type !== 'report' &&
-      !/^(?:workspace|archive|restoreEvent)/.test(cmd.type)
+      !/^(?:ops|workspace|archive|restoreEvent)/.test(cmd.type)
     )
       cmd.token = page.invitation
     try {
@@ -41,7 +54,7 @@ App({
       }
       if (!result.ok) {
         if (handled.includes(result.code)) return result
-        this.error(page, result.message || '操作未完成', cmd.type === 'view')
+        this.error(page, result.message || '操作未完成', blockStaleForm(page, cmd, result.code))
         return null
       }
       if (success) wx.showToast({ title: success, icon: 'none' })
@@ -52,7 +65,7 @@ App({
       this.error(
         page,
         site.demo ? error.message : '连接失败，请下拉刷新核对操作结果',
-        cmd.type === 'view',
+        blockStaleForm(page, cmd, error.code),
       )
       return null
     } finally {

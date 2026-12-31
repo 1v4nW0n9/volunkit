@@ -1,4 +1,6 @@
 const { html, button, modal, site, dialog, error } = require('./base')
+const { formWarning } = require('../core/coverage')
+const { qualificationDeadline } = require('../client/submission')
 const { createForm } = require('../client/present')
 const { localTime } = require('../core/validate')
 const { templates, team } = site.config
@@ -30,7 +32,7 @@ function note(label, content = '') {
   return html`<div class="small full">${label}${content}</div>`
 }
 
-function compose(editing, run) {
+function compose(editing, run, publication) {
   const next = localTime(Date.now() + 7 * 86400000).slice(0, 10)
   const e = editing || {}
   let tpl = editing ? null : templates[0]
@@ -42,6 +44,7 @@ function compose(editing, run) {
     ${field('location', '集合地点', e.location, 'text', html`maxlength="64"`)}
     ${field('date', '活动日期', e.date || next, 'date', '', false)}${field('time', '开始时间（北京时间）', e.start ? e.start.slice(11) : '09:30', 'time', '', false)}
     <div id="parameters" class="fields full"></div>
+    <div id="coverage" class="warning full" aria-live="polite" hidden></div>
     <label class="field full">活动说明<textarea name="note" rows="3" maxlength="500" placeholder="请介绍活动安排与注意事项">${e.note}</textarea></label>
     ${note('创建后将保存本场规则，后续修改模板不会影响本场。')}
   `,
@@ -50,7 +53,21 @@ function compose(editing, run) {
       run(editing ? 'resubmit' : 'create', createForm(tpl, v), editing ? '已重新提交' : '活动已创建'),
     true,
   )
-  if (editing) return
+  const formNode = dialog.querySelector('form')
+  function dates() {
+    const warn = dialog.querySelector('#coverage')
+    const v = Object.fromEntries(new FormData(formNode))
+    const limit = editing
+      ? e.leadLimit
+      : publication.find((b) => b.id === tpl.id && b.version === tpl.version)?.leadLimit
+    warn.textContent =
+      v.date && v.time
+        ? formWarning(limit, v.date + ' ' + v.time, editing ? e.minutes : Number(v.minutes))
+        : ''
+    warn.hidden = !warn.textContent
+  }
+  formNode.addEventListener('input', dates)
+  if (editing) return dates()
   const picker = dialog.querySelector('[name="template"]')
   function parameters() {
     tpl = templates.find((t) => t.id === picker.value)
@@ -61,7 +78,14 @@ function compose(editing, run) {
       ${a && a.unit === 'household' && field('children', '儿童名额', a.capacity.children, 'number', html`min="1" max="1000"`, false)}
       ${a && html`<label class="field">预约总人数上限<input type="number" name="people" min="${a.unit === 'household' ? 2 : 1}" value="${a.capacity.people}" placeholder="可不设上限" ${a.unit === 'individual' ? html`required` : ''}></label>`}
     `
-    dialog.querySelector('[type=submit]').textContent = tpl.publication.review ? '提交审批' : '发布招募'
+    const decision = publication.find((b) => b.id === tpl.id && b.version === tpl.version)
+    const submit = dialog.querySelector('[type=submit]')
+    submit.textContent = decision?.pending ? '提交审批' : '发布招募'
+    submit.disabled = !decision?.allowed
+    dialog
+      .querySelector('#parameters')
+      .insertAdjacentHTML('beforeend', note(decision?.message || '请核对模板版本'))
+    dates()
   }
   picker.onchange = parameters
   parameters()
@@ -110,7 +134,7 @@ function member(m, run) {
     <div class="note full">${m.name} · ${m.statusLabel}<small>账号 ${m.id}</small></div>
     <label class="field full">在册状态<select name="status"><option value="active">确认在册</option>
     ${m.status === 'applying' ? html`<option value="declined">退回申请</option>` : html`<option value="suspended" ${m.status === 'suspended' ? html`selected` : ''}>暂停成员资格</option>`}</select></label>
-    <div class="full"><strong>角色权限</strong><div class="flex wrap">${roleKeys.map((key) => html`<label class="check"><input type="checkbox" name="role-${key}" ${m.roles.includes(key) ? html`checked` : ''}>${team.terms[key]}</label>`)}</div></div>
+    <div class="full"><strong>角色权限</strong><div class="flex wrap">${roleKeys.map((key) => html`<label class="check"><input type="checkbox" name="role-${key}" ${(m.appointed || m.roles).includes(key) ? html`checked` : ''}>${team.terms[key]}</label>`)}</div></div>
     <div class="full"><strong>业务资质</strong><small>仅勾选已核实的项目，到期日期留空即为长期有效。</small></div>
     ${Object.entries(team.qualifications).map(
       ([key, label]) => html`
@@ -125,7 +149,7 @@ function member(m, run) {
       for (const key of Object.keys(team.qualifications)) {
         if (!values['qual-' + key]) continue
         const date = values['until-' + key]
-        qualifications[key] = date ? Date.parse(date + 'T23:59:59+08:00') : null
+        qualifications[key] = qualificationDeadline(m.qualifications[key], date)
       }
       run(
         'member',
@@ -142,11 +166,11 @@ function member(m, run) {
   )
 }
 
-function enter(type, e, id, run) {
+function enter(type, e, id, run, publication) {
   const person = e && e.roster && e.roster.find((row) => row.userId === id)
   switch (type) {
     case 'create':
-      return compose(null, run)
+      return compose(null, run, publication)
     case 'resubmit':
       return compose(e, run)
     case 'apply':
@@ -207,6 +231,7 @@ function enter(type, e, id, run) {
         type === 'offerHandoff' ? '申请交接' : '应急接管',
         html`<label class="field full">接任负责人<select name="userId" required><option value="">请选择成员</option>${e.successors.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>
         ${field('reason', '移交原因', '', 'text', html`maxlength="120"`)}
+        ${e.handoff && note('将结束现有交接申请并通知双方。')}
         ${note('原邀请或签到码失效，按本场规则重新开放或开码。已有预约和出勤保留，操作将留痕。')}`,
         type === 'offerHandoff' ? '提交审批' : '确认移交',
         (v) =>

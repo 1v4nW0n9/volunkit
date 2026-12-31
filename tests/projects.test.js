@@ -199,7 +199,8 @@ test('scheduling uses availability, qualification and overlap, and only approved
   throws(() => run(p, 'approve', target), 'ATTENDANCE')
   p = run(p, 'checkin', { person: 1, shiftId: 1 })
   assert.equal(ledger(batch(p)).minutes, 0)
-  throws(() => run(p, 'approve', target, { ...ctx, actor: '甲号' }), 'FORBIDDEN')
+  for (const actor of ['甲号', '甲', ' 甲号 '])
+    throws(() => run(p, 'approve', target, { ...ctx, actor }), 'FORBIDDEN')
   p = run(p, 'approve', target)
   throws(() => run(p, 'approve', target), 'DUPLICATE')
   const record = {
@@ -264,7 +265,12 @@ test('the event engine and portable project agree on capacity, roles, receipts a
   const bookingId = f.event().reservations[0].id
   throws(() => f.act('guest', 'deliver', { bookingId, stage: 'done' }), 'FORBIDDEN')
   f.act('owner', 'deliver', { bookingId, stage: 'issue', note: '等候入场' })
-  f.act('owner', 'deliver', { bookingId, stage: 'done', confirmedBy: '陪同丁' })
+  f.act('owner', 'deliver', {
+    bookingId,
+    stage: 'done',
+    confirmedBy: '陪同丁',
+    receiptVersion: f.event().reservations.find((b) => b.id === bookingId).receiptVersion,
+  })
   f.act('owner', 'settle', { userId: 'member', minutes: 105 })
   const p = get('owner'),
     report = view(p)
@@ -724,7 +730,13 @@ test('staff-linked public intake requires each minimum, two distinct confirmatio
   assert.equal(view(reopened).ready[0].values.reference, '家庭甲')
   assert.doesNotMatch(JSON.stringify(scopedView(reopened, role('leader', '岗甲'), NOW)), /家庭甲|V甲/)
   const spare = run(reopened, 'assignShift', { shiftId: 1, person: 1 })
-  const multi = run(spare, 'addShift', {
+  assert.equal(visible(spare), false)
+  assert.equal(batch(spare).approvals, undefined)
+  assert.equal(view(spare).units, 3)
+  throws(() => confirm(spare, 'publisher'), 'OPENING')
+  const reconfirmed = confirm(confirm(spare, 'leader'), 'publisher')
+  assert.equal(visible(reconfirmed), true)
+  const multi = run(reconfirmed, 'addShift', {
     shift: {
       role: '讲解',
       area: '',

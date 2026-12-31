@@ -38,6 +38,7 @@ function badge(e, terms) {
     }[e.stage]
   if (e.myBooking) return '已预约'
   if (e.myParticipation) return e.myParticipation.status === 'pending' ? '报名待审' : '已报名'
+  if (e.status.paused) return '暂停新增'
   if (e.urgent) return '紧急补招'
   if (e.can.confirm) return '待你确认'
   if (!e.status.live) return '报名截止'
@@ -246,7 +247,8 @@ function describe(m, team) {
     visitor: '访客',
   }
   const roles = m.roles.map((key) => team.terms[key])
-  if (m.admin) roles.push(team.terms.admin)
+  if (m.superAdmin) roles.push('超级管理员')
+  else if (m.admin) roles.push(team.terms.admin)
   return {
     ...m,
     roleLabel: roles.join(' · ') || (m.status === 'active' ? team.terms.member : labels[m.status]),

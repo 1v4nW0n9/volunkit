@@ -3,17 +3,7 @@
 const { ensure, RuleError } = require('./validate')
 const { capacity, partySize, inWindow } = require('./service')
 
-function memberOf(state, id) {
-  return (
-    state.members.find((m) => m.id === id) || {
-      id,
-      name: '',
-      status: 'visitor',
-      roles: [],
-      qualifications: {},
-    }
-  )
-}
+const { memberOf, canLead, canReview, personFor } = require('./organization/authority')
 
 function hasRole(person, role) {
   return person.status === 'active' && person.roles.includes(role)
@@ -34,7 +24,8 @@ function hasInvite(event, token) {
 }
 
 function canSee(event, user, token) {
-  if (user.admin || event.ownerId === user.id) return true
+  if (user.admin || (event.ownerId === user.id && canLead(event, user)) || canReview(event, user))
+    return true
   if (['pending', 'returned'].includes(event.stage)) return false
   if (user.status === 'active' || participant(event, user.id) || booking(event, user.id)) return true
   return hasInvite(event, token) && event.stage === 'published'
@@ -122,15 +113,21 @@ function accepting(event, now) {
   return event.stage === 'published' && inWindow(now, null, event.startsAt)
 }
 
+function leadActive(state, event, now) {
+  return canLead(event, personFor(state, event.ownerId, now))
+}
 function status(state, event, now) {
   const staff = staffing(state, event)
   const audience = occupancy(event)
-  const live = accepting(event, now)
+  const acceptingNow = accepting(event, now)
+  const stopped = acceptingNow && !leadActive(state, event, now)
+  const live = acceptingNow && !stopped
   const shift = event.shift
   const next = event.rules.opening.approvals[shift.confirmations.length]
   let opening = 'none'
   if (audience) {
-    if (!live) opening = 'closed'
+    if (stopped) opening = 'paused'
+    else if (!live) opening = 'closed'
     else if (staff.missing > 0) opening = shift.paused ? 'paused' : 'staffing'
     else if (next) opening = next
     else if (
@@ -147,11 +144,12 @@ function status(state, event, now) {
       : staff.missing && shift.paused
         ? 'urgent'
         : 'open'
-  return { staff, audience, opening, recruiting, live }
+  return { staff, audience, opening, recruiting, live, ...(stopped ? { paused: true } : {}) }
 }
 
 function checkStaff(state, event, person, now, manual = false) {
   ensure(accepting(event, now), 'CLOSED', '本场未开放招募或已截止')
+  ensure(leadActive(state, event, now), 'CLOSED', '本场暂缓新增报名，请联系组织负责人')
   const reason = eligibility(event, person)
   ensure(!reason, 'INELIGIBLE', reason)
   ensure(!participant(event, person.id), 'DUPLICATE', '已提交过本场报名')
@@ -205,7 +203,7 @@ function successor(event, admin, person) {
   return (
     person.id !== admin.id &&
     person.id !== event.ownerId &&
-    hasRole(person, 'owner') &&
+    canLead(event, person) &&
     !participant(event, person.id) &&
     !event.shift.participants.some((p) => p.userId === person.id && p.checkedAt) &&
     !booking(event, person.id)
@@ -261,7 +259,7 @@ function canSubstitute(event, person, now) {
   )
 }
 function canConfirm(event, user, step) {
-  if (step === 'event_owner') return event.ownerId === user.id && hasRole(user, 'owner')
+  if (step === 'event_owner') return event.ownerId === user.id && canLead(event, user)
   if (step === 'publisher')
     return hasRole(user, 'publisher') && !event.shift.confirmations.some((c) => c.by === user.id)
   return false
@@ -270,7 +268,7 @@ function canConfirm(event, user, step) {
 function canShare(event, user) {
   const approvals = event.rules.opening.approvals
   if (approvals.includes('publisher')) return hasRole(user, 'publisher')
-  return user.id === event.ownerId && hasRole(user, 'owner')
+  return user.id === event.ownerId && canLead(event, user)
 }
 
 function mayStart(state, event, ctx) {
@@ -297,6 +295,9 @@ function reasonFor(check) {
 
 module.exports = {
   memberOf,
+  canLead,
+  leadActive,
+  canReview,
   hasRole,
   participant,
   booking,

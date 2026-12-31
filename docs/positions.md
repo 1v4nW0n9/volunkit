@@ -2,6 +2,8 @@
 
 [复用评估](reuse.md) · [现有架构](architecture.md) · [试算数据](../labs/reuse/scenario.json) · [行为测试](../tests/reuse.test.js)
 
+本文讨论单场活动的多岗位与排班原型。正式版组织级职务、资质门槛、任免与内部发布审核见[组织运营手册](organization.md)。
+
 **状态为离线验证。** 正式 `0.2` 的 `staff`、模板校验和授权行为维持不变。本页的 `positions` 暂不能导入生产配置器。本地运行 `npm run review`，打开 `dist/reuse.html` 即可体验。
 
 ## 最容易漏判的一场活动

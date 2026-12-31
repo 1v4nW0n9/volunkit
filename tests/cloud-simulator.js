@@ -9,7 +9,7 @@ const appId = 'cloud-cutover'
 const who = (id) => accountId(appId, id)
 // Optimistic multi-document transaction fixture. Deliberately fail one write
 // after earlier chunks have been staged and retry conflicting transactions.
-function cloud(initial = []) {
+function cloud(initial = [], settings = {}) {
   let records = new Map(initial),
     seq = 0,
     now = NOW,
@@ -78,6 +78,7 @@ function cloud(initial = []) {
       getContext: () => ({ APPID: appId, OPENID: id }),
       adminIds: [who('admin'), who('secondAdmin')],
       clock: () => now,
+      ...settings,
     })
     return call({
       type,

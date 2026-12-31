@@ -106,14 +106,18 @@ test('dropping below minimum pauses new bookings, preserves prior guests, and re
   f.throws(() => f.act('owner', 'start'), 'SHORTAGE')
   f.act('member', 'enroll')
   assert.equal(f.event().status.opening, 'event_owner')
-  f.act('owner', 'confirm')
+  const openingVersion = f.event().openingVersion
+  f.throws(() => f.act('owner', 'confirm', { openingVersion: 0 }), 'STALE')
+  f.act('owner', 'confirm', { openingVersion })
   f.throws(() => f.reserve(token, 'second'), 'CLOSED')
-  f.act('publisher', 'confirm')
+  f.throws(() => f.act('publisher', 'confirm'), 'STALE')
+  f.act('publisher', 'confirm', { openingVersion })
   assert.equal(f.event('publisher').shareToken, token)
   f.reserve(token, 'second')
   assert.equal(f.event().status.audience.count, 2)
   f.act('publisher', 'enroll')
-  f.act('member', 'withdraw')
+  f.throws(() => f.act('member', 'withdraw'), 'STALE')
+  f.act('member', 'withdraw', { participationId: f.event('member').myParticipation.id })
   assert.equal(f.event().status.opening, 'open')
 })
 
@@ -240,7 +244,9 @@ test('event approval, return with a reason, edit, resubmit and publish', () => {
   f.act('admin', 'review', { accept: false, reason: '集合点需要确认' }, id)
   assert.equal(f.event('owner', id).feedback, '集合点需要确认')
   f.act('owner', 'resubmit', { ...form, location: '东门 1 号入口' }, id)
-  f.act('admin', 'review', { accept: true }, id)
+  const refreshed = f.event('admin', id)
+  f.throws(() => f.act('admin', 'review', { accept: true }, id), 'STALE')
+  f.act('admin', 'review', { accept: true, reviewVersion: refreshed.reviewVersion }, id)
   const published = f.event('member', id)
   assert.equal(published.location, '东门 1 号入口')
   assert.equal(published.status.staff.minimum, 4)
@@ -313,8 +319,14 @@ test('shortage before the second approval also invalidates the first approval', 
   f.act('member', 'enroll')
   assert.equal(f.event().status.opening, 'event_owner')
   f.throws(() => f.act('publisher', 'confirm'), 'FORBIDDEN')
-  f.act('owner', 'confirm')
-  f.act('publisher', 'confirm')
+  const openingVersion = f.event().openingVersion
+  assert.ok(openingVersion > 0)
+  assert.equal(
+    f.state().events.find((e) => e.id === f.family).shift.previousOpenings[0].confirmations[0].by,
+    'owner',
+  )
+  f.act('owner', 'confirm', { openingVersion })
+  f.act('publisher', 'confirm', { openingVersion })
   assert.ok(f.event('publisher').shareToken)
 })
 
@@ -358,16 +370,18 @@ test('interleaved household bookings, withdrawals and pauses agree with an indep
   let successes = 0,
     releases = 0
   for (let i = 0; i < 180; i++) {
-    if (i % 30 === 12) f.act('member', 'withdraw')
+    if (i % 30 === 12)
+      f.act('member', 'withdraw', { participationId: f.event('member').myParticipation.id })
     if (i % 30 === 17) {
       f.act('member', 'enroll')
-      f.act('owner', 'confirm')
-      f.act('publisher', 'confirm')
+      const openingVersion = f.event().openingVersion
+      f.act('owner', 'confirm', { openingVersion })
+      f.act('publisher', 'confirm', { openingVersion })
     }
     const paused = i % 30 >= 12 && i % 30 < 17
     const id = 'family' + pick(8)
     if (expected.has(id) && pick(3) !== 0) {
-      f.act(id, 'release')
+      f.act(id, 'release', { bookingId: f.event(id).myBooking.id })
       expected.delete(id)
       releases++
     } else {
@@ -615,4 +629,81 @@ test('running activity takeover expires the old check-in code and preserves comp
   f.throws(() => f.act('newcomer', 'settle', { userId: 'a', minutes: 50, ownerVersion }), 'DUPLICATE')
   f.act('newcomer', 'close', { ownerVersion })
   assert.equal(f.view('a').totalMinutes, 50)
+})
+
+test('报名和预约撤回后重报，旧页面不能审核或取消新记录', () => {
+  const f = fixture()
+  const who = 'newcomer'
+  const apply = () => f.act(who, 'enroll', {}, f.training)
+  const old = (actor) => f.event(actor, f.training)
+  apply()
+  const initial = old(who).myParticipation.id
+  f.act(who, 'withdraw', { participationId: initial }, f.training)
+  apply()
+  const participationId = old(who).myParticipation.id
+  assert.notEqual(initial, participationId)
+  for (const previous of [undefined, initial]) {
+    f.throws(
+      () =>
+        f.act('owner', 'decide', { userId: who, accept: true, participationId: previous }, f.training),
+      'STALE',
+    )
+    f.throws(() => f.act(who, 'withdraw', { participationId: previous }, f.training), 'STALE')
+  }
+  f.act('owner', 'decide', { userId: who, accept: true, participationId }, f.training)
+  assert.equal(old(who).myParticipation.status, 'confirmed')
+  const token = f.open()
+  f.reserve(token)
+  const bookingId = f.event('guest').myBooking.id
+  f.act('guest', 'release', { bookingId })
+  f.reserve(token)
+  f.throws(() => f.act('guest', 'release', { bookingId }), 'STALE')
+  f.throws(() => f.act('guest', 'release'), 'STALE')
+  f.act('guest', 'release', { bookingId: f.event('guest').myBooking.id })
+})
+test('更正参与结果需匹配上次回执，完整更正记录仅留在活动端', () => {
+  const f = fixture()
+  f.reserve(f.open())
+  f.act('owner', 'start')
+  f.kickoff()
+  const bookingId = f.event().reservations[0].id
+  const cmd = { bookingId, stage: 'done', confirmedBy: '陪同人员' }
+  f.act('owner', 'deliver', cmd)
+  const first = f.event().reservations[0].receiptVersion
+  const correction = {
+    bookingId,
+    stage: 'issue',
+    correct: true,
+    note: '需再次核对',
+    receiptVersion: first,
+  }
+  f.act('owner', 'deliver', correction)
+  f.throws(() => f.act('owner', 'deliver', { ...cmd, receiptVersion: first }), 'STALE')
+  f.throws(() => f.act('owner', 'deliver', cmd), 'STALE')
+  f.act('owner', 'deliver', { ...cmd, receiptVersion: f.event().reservations[0].receiptVersion })
+  const row = f.state().events.find((e) => e.id === f.family).shift.bookings[0]
+  assert.deepEqual(
+    row.previousReceipts.map((r) => [r.stage, r.actor]),
+    [
+      ['done', 'owner'],
+      ['issue', 'owner'],
+    ],
+  )
+  assert.equal(row.receivedBy, 'owner')
+  assert.doesNotMatch(JSON.stringify(f.view('guest')), /需再次核对|previousReceipts|receivedBy/)
+})
+
+test('第一步确认前人员短缺再补足，也不能沿用原人员齐备时的表单', () => {
+  const f = fixture()
+  f.act('member', 'enroll')
+  const first = f.event().openingVersion
+  assert.ok(f.event().can.confirm)
+  f.act('member', 'withdraw')
+  assert.equal(f.event().can.confirm, false)
+  f.act('member', 'enroll')
+  const openingVersion = f.event().openingVersion
+  assert.ok(openingVersion > first)
+  f.throws(() => f.act('owner', 'confirm', { openingVersion: first }), 'STALE')
+  f.act('owner', 'confirm', { openingVersion })
+  assert.equal(f.event().status.opening, 'publisher')
 })

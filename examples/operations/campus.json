@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "minimum": "independent",
+  "defaultMode": "independent",
+  "positions": [
+    {
+      "id": "admin",
+      "name": "业务管理员",
+      "permissions": ["admin"],
+      "requires": [],
+      "route": "assign",
+      "approver": "steward",
+      "minimum": 1,
+      "maximum": null,
+      "termDays": 0
+    },
+    {
+      "id": "owner",
+      "name": "领队",
+      "permissions": ["owner"],
+      "requires": ["trained"],
+      "route": "review",
+      "approver": "mentor",
+      "minimum": 0,
+      "maximum": null,
+      "termDays": 90
+    },
+    {
+      "id": "publisher",
+      "name": "转发人",
+      "permissions": ["publisher"],
+      "requires": ["trained"],
+      "route": "review",
+      "approver": "mentor",
+      "minimum": 0,
+      "maximum": null,
+      "termDays": 90
+    },
+    {
+      "id": "mentor",
+      "name": "带教老师",
+      "permissions": ["review", "appoint"],
+      "requires": ["trained"],
+      "route": "assign",
+      "approver": "admin",
+      "minimum": 2,
+      "maximum": null,
+      "termDays": 180
+    }
+  ],
+  "templates": [
+    {
+      "id": "family_tour",
+      "version": 1,
+      "mode": "inherit",
+      "initiator": "owner",
+      "reviewer": "mentor",
+      "exempt": "admin"
+    },
+    {
+      "id": "patrol",
+      "version": 1,
+      "mode": "inherit",
+      "initiator": "owner",
+      "reviewer": "mentor",
+      "exempt": "admin"
+    },
+    {
+      "id": "lecture",
+      "version": 1,
+      "mode": "inherit",
+      "initiator": "owner",
+      "reviewer": "mentor",
+      "exempt": "admin"
+    },
+    {
+      "id": "training",
+      "version": 1,
+      "mode": "inherit",
+      "initiator": "owner",
+      "reviewer": "mentor",
+      "exempt": "admin"
+    }
+  ]
+}

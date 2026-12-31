@@ -70,7 +70,9 @@ test('browser ZIP with custom pictures compiles and passes local checks, mismatc
   const packed = JSON.parse(strFromU8(files[deployment]))
   const rules = snapshot(packed.config, config.templates[0].id, {})
   assert.equal(rules.art, 'image_' + digest(bytes).slice(0, 16))
-  assert.equal(compile(path.join(dir, 'miniprogram')).pages.length, 5)
+  const { pages } = compile(path.join(dir, 'miniprogram'))
+  assert.equal(pages.length, 6)
+  assert.ok(pages.includes('pages/operations/index'))
   function check(ok) {
     const r = spawnSync(process.execPath, ['check.cjs', '--json'], {
       encoding: 'utf8',

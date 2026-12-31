@@ -81,6 +81,19 @@ function attendanceDetails(shift, checkedAt, details) {
     reason: method === 'paper' ? label(details.reason, '补录原因', 80) : '',
   }
 }
+// Use the same identity checks before committing and when restoring a file.
+// Either the volunteer code or their displayed name may be the operator alias.
+function reviewedMinutes(person, by, checkedAt, minutes, maximum) {
+  const actor = normalize(label(by, '核定人', 64))
+  ensure(actor !== normalize(person.name), 'FORBIDDEN', '不能自行核定')
+  return approvedMinutes({
+    checkedAt,
+    approvedBy: actor,
+    member: normalize(person.code),
+    minutes,
+    maximum,
+  })
+}
 function verifyShifts(batch) {
   list(batch.shifts, 100, '班次')
   ensure(batch.plan.shifts || !batch.shifts.length, 'MODULE', '未启用班次')
@@ -118,15 +131,7 @@ function verifyShifts(batch) {
           attendance ? Math.max(interval.start, attendance.recordedAt) : slot.checkedAt,
           8640000000000000,
         )
-        const actor = normalize(label(slot.by, '核定人', 64))
-        ensure(actor !== normalize(person.values.name), 'FORBIDDEN', '不能自行核定')
-        approvedMinutes({
-          checkedAt: slot.checkedAt,
-          approvedBy: actor,
-          member: normalize(person.values.code),
-          minutes: slot.minutes,
-          maximum: shift.minutes,
-        })
+        reviewedMinutes(person.values, slot.by, slot.checkedAt, slot.minutes, shift.minutes)
       } else ensure(slot.at === null && slot.by === '', 'SHIFT', '未核定记录不能有核定信息')
       reserve(index, person.id, interval)
       const { person: id, checkedAt, minutes, by, at } = slot
@@ -270,13 +275,13 @@ function schedule(batch, cmd, ctx) {
     'WINDOW',
     '请在开班和签到后核定，历史签到时间异常时请先更正',
   )
-  found.minutes = approvedMinutes({
-    checkedAt: found.checkedAt,
-    approvedBy: ctx.actor,
-    member: batch.volunteers[cmd.person - 1].values.name,
-    minutes: cmd.minutes,
-    maximum: shift.minutes,
-  })
+  found.minutes = reviewedMinutes(
+    batch.volunteers[cmd.person - 1].values,
+    ctx.actor,
+    found.checkedAt,
+    cmd.minutes,
+    shift.minutes,
+  )
   found.at = ctx.now
   found.by = ctx.actor
   return title + '核定 ' + cmd.minutes + ' 分钟'

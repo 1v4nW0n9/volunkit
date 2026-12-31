@@ -86,9 +86,10 @@
           <view class="stat"><view class="count">{{view.enrolled}}</view><view class="sub">参与场次</view></view>
         </view>
         <button wx:if="{{view.canApply}}" class="btn space" bindtap="apply">申请加入团队</button>
+        <button wx:if="{{view.operationsAvailable}}" class="{{view.canInitialize || view.canRecover || view.canRegister || view.pendingTransfer ? 'btn':'soft'}} space" bindtap="operations">组织运营{{view.canInitialize?' · 初始化':view.canRegister?' · 首次建队':view.canRecover?' · 恢复管理':view.pendingTransfer?' · 待接收移交':' · 岗位与任务'}}</button>
         <button wx:if="{{view.canWork}}" class="soft space" bindtap="project">协作项目与任务</button>
+        <button wx:if="{{view.me.admin || view.me.superAdmin}}" class="soft space" bindtap="members">成员与资质管理{{view.me.admin?' · '+view.applications+' 待审':''}}</button>
         <block wx:if="{{view.me.admin}}">
-          <button class="soft space" bindtap="members">成员与资质管理 · {{view.applications}} 待审</button>
           <button class="soft gap" bindtap="archiveList" data-mode="recent">活动归档与恢复</button>
           <button wx:if="{{view.storage}}" class="soft gap" bindtap="maintain">整理活动记录</button>
           <button class="soft gap" bindtap="report">导出已核定记录</button>

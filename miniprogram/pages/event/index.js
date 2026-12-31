@@ -16,20 +16,27 @@ Page({
     const item = view.events.find((e) => e.id === this.eventId)
     this.setData({ event: item || null })
   },
-  send(type, fields = {}, success = '已完成') {
-    const ownerVersion = this.data.event.ownerVersion
-    return app.run(
-      this,
-      {
-        type,
-        eventId: this.eventId,
-        ...(ownerVersion !== undefined ? { ownerVersion } : {}),
-        ...fields,
-      },
-      success,
-    )
+  sender() {
+    const { view, event } = this.data
+    const id = this.eventId
+    return (type, fields = {}, success = '已完成') => {
+      if (!event || view !== this.data.view || event !== this.data.event || id !== this.eventId)
+        return app.error(this, '页面已变化，请重新核对')
+      return app.run(
+        this,
+        {
+          type,
+          eventId: id,
+          ...(event.ownerVersion !== undefined ? { ownerVersion: event.ownerVersion } : {}),
+          ...require('../../client').references(event, type, fields),
+          ...fields,
+        },
+        success,
+      )
+    }
   },
   async action(event) {
+    const send = this.sender()
     const type = event.currentTarget.dataset.action
     const { role, confirmLabel } = this.data.event
     const actions = {
@@ -43,22 +50,26 @@ Page({
       close: ['结束活动', '确认结束签到？结束后仍可为已签到成员核定。', '活动已结束'],
     }
     const [title, content, success] = actions[type]
-    if (await ask(title, content)) return this.send(type, {}, success)
+    if (await ask(title, content)) return send(type, {}, success)
   },
   async review(event) {
+    const send = this.sender()
     const accept = event.currentTarget.dataset.result === 'yes'
     if (accept) {
-      if (await ask('通过并发布', '将向在册成员开放内部招募。'))
-        return this.send('review', { accept }, '已发布')
+      if (!this.data.event.can.approve)
+        return app.error(this, this.data.event.approvalBlocked || '请重新核对审批权限')
+      if (await ask('通过并发布', (this.data.event.leadWarning || '') + '将向在册成员开放内部招募。'))
+        return send('review', { accept }, '已发布')
     } else {
       const reason = await input('退回申请', '请说明需要修改的地方')
-      if (reason !== null) return this.send('review', { accept, reason }, '申请已退回')
+      if (reason !== null) return send('review', { accept, reason }, '申请已退回')
     }
   },
   edit() {
     wx.navigateTo({ url: '/pages/compose/index?id=' + this.eventId })
   },
   async takeover(event) {
+    const send = this.sender()
     const current = this.data.event
     const next = current.successors[Number(event.detail.value)]
     if (!next) return
@@ -71,11 +82,17 @@ Page({
     if (
       await ask(
         routine ? '提交给管理员审批' : '确认应急接管',
-        current.ownerName + ' → ' + next.name + '。' + change + '已有预约和出勤记录保留。',
+        current.ownerName +
+          ' → ' +
+          next.name +
+          '。' +
+          (current.handoff ? '将结束现有交接并通知双方。' : '') +
+          change +
+          '已有预约和出勤记录保留。',
         '确认移交',
       )
     )
-      return this.send(
+      return send(
         routine ? 'offerHandoff' : 'takeover',
         {
           userId: next.id,
@@ -87,6 +104,7 @@ Page({
       )
   },
   async reviewHandoff(e) {
+    const send = this.sender()
     const accept = e.currentTarget.dataset.accept === 'yes',
       { handoff } = this.data.event
     if (
@@ -98,16 +116,18 @@ Page({
           (accept ? '。将重置邀请或签到码，保留预约与已有记录。' : ''),
       )
     )
-      return this.send('reviewHandoff', { proposal: handoff.version, accept })
+      return send('reviewHandoff', { proposal: handoff.version, accept })
   },
   async substitute(e) {
+    const send = this.sender()
     const out = e.currentTarget.dataset.id
     const person = this.data.event.substitutes[Number(e.detail.value)]
     const reason = await input('安排 ' + person.name + ' 替补', '请填写缺席或资格变化原因')
     if (reason !== null && (await ask('确认替补', '保留原始报名和出勤。请安排替补成员本人签到。')))
-      return this.send('substitute', { out, userId: person.id, reason })
+      return send('substitute', { out, userId: person.id, reason })
   },
   async backfill(e) {
+    const send = this.sender()
     const userId = e.currentTarget.dataset.id
     const event = this.data.event
     const actual = await input(
@@ -117,9 +137,10 @@ Page({
     )
     if (actual === null) return
     const reason = await input('根据纸质记录补录', '补录原因与依据，限 80 字')
-    if (reason !== null) return this.send('backfill', { userId, actual, reason })
+    if (reason !== null) return send('backfill', { userId, actual, reason })
   },
   async paper(event) {
+    const send = this.sender()
     const type = event.currentTarget.dataset.action
     const fields = {}
     if (type === 'beginPaper') {
@@ -133,9 +154,10 @@ Page({
       type === 'openPaper'
         ? '锁定原名单，按现场记录逐人补录。无需发码，未获确认的申请会关闭。'
         : '须核实当时到岗人数和资格。补录后可登记结果和核时，不能重新签到。'
-    if (await ask('确认补录', note)) return this.send(type, { ...fields, reason }, '已记录')
+    if (await ask('确认补录', note)) return send(type, { ...fields, reason }, '已记录')
   },
   async delay() {
+    const send = this.sender()
     const until = await input(
       '新的开场时间（北京时间）',
       'YYYY-MM-DD HH:mm',
@@ -143,23 +165,26 @@ Page({
     )
     if (until === null) return
     const reason = await input('延迟开场', '填写原因，结束时间不变')
-    if (reason !== null) return this.send('delay', { until, reason }, '已通知参与者')
+    if (reason !== null) return send('delay', { until, reason }, '已通知参与者')
   },
   async abort() {
+    const send = this.sender()
     const reason = await input('中止活动', '填写需告知参与者的原因')
     if (reason !== null && (await ask('确认中止', '停止签到和活动，已有记录保留，仍可核定工时。')))
-      return this.send('abort', { reason })
+      return send('abort', { reason })
   },
   async cancel() {
+    const send = this.sender()
     const reason = await input('取消整场活动', '请输入发给参与者的取消原因')
     if (
       reason !== null &&
       (await ask('确认取消活动', '已报名的成员和受邀参与者将收到站内消息。', '取消活动'))
     ) {
-      return this.send('cancel', { reason }, '活动已取消')
+      return send('cancel', { reason }, '活动已取消')
     }
   },
   async book(event) {
+    const send = this.sender()
     const form = event.detail.value
     const family = this.data.event.isFamily
     const adults = family ? Number(form.adults) : 1
@@ -178,13 +203,14 @@ Page({
             confirmer: form.confirmer || '',
           }
         : {}
-      return this.send('book', { name: form.name, adults, children, parties }, '预约成功')
+      return send('book', { name: form.name, adults, children, parties }, '预约成功')
     }
   },
   exportData() {
     return exportProject(this, { type: 'projectExport', eventId: this.eventId })
   },
   async deliver(event) {
+    const send = this.sender()
     const { id, stage } = event.currentTarget.dataset
     const row = this.data.event.reservations.find((r) => r.id === id)
     if (!row) return
@@ -194,7 +220,7 @@ Page({
       !(await ask('核对参与结果', row.name + ' · ' + (stage === 'issue' ? '待跟进' : '确认参与')))
     )
       return
-    return this.send('deliver', {
+    return send('deliver', {
       bookingId: id,
       stage,
       note,
@@ -203,10 +229,12 @@ Page({
     })
   },
   async checkin() {
+    const send = this.sender()
     const code = await input('现场签到', '输入现场的 6 位签到码')
-    if (code !== null) return this.send('checkin', { code }, '签到成功')
+    if (code !== null) return send('checkin', { code }, '签到成功')
   },
   async participant(event) {
+    const send = this.sender()
     const { id: userId, action } = event.currentTarget.dataset
     const item = this.data.event
     const person = item.roster.find((p) => p.userId === userId)
@@ -218,21 +246,22 @@ Page({
         String(item.minutes),
       )
       if (value !== null && (await ask('核定后不可重复入账', person.name + ' · ' + value + ' 分钟'))) {
-        return this.send('settle', { userId, minutes: Number(value) }, '工时已核定')
+        return send('settle', { userId, minutes: Number(value) }, '工时已核定')
       }
     } else if (action === 'grant') {
       if (await ask('确认培训结果', '授予 ' + person.name + '「' + item.grantName + '」资质？'))
-        return this.send('grant', { userId }, '资质已授予')
+        return send('grant', { userId }, '资质已授予')
     } else {
       const accept = action === 'accept'
       if (await ask('审核岗位报名', (accept ? '通过' : '拒绝') + ' ' + person.name + ' 的申请？'))
-        return this.send('decide', { userId, accept })
+        return send('decide', { userId, accept })
     }
   },
   async assign(event) {
+    const send = this.sender()
     const p = this.data.event.candidates[Number(event.detail.value)]
     if (p && (await ask('指派任务', '确认安排 ' + p.name + ' 参加？')))
-      return this.send('assign', { userId: p.id })
+      return send('assign', { userId: p.id })
   },
   tryInvitation() {
     if (this.data.demo && this.data.event.can.share)

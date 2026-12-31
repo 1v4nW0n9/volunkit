@@ -17,6 +17,9 @@ const { validateConfig } = require('../core/config')
 const { copy, identifier, text, ensure } = require('../core/validate')
 const { palette } = require('../client/present')
 const { trial } = require('./trial')
+const ops = require('../client/organization')
+const { postEditor, overview } = require('./operations-editor')
+let position = 0
 
 let draft = copy(site.config),
   tab = 'brand',
@@ -120,7 +123,9 @@ function refreshPreview() {
     ? html`<div class="warning" role="alert">${invalid}</div>`
     : tab === 'brand'
       ? phone()
-      : simulator()
+      : tab === 'operations'
+        ? overview(draft)
+        : simulator()
   const feedback = document.getElementById('validation')
   feedback.textContent = invalid || '配置有效'
   feedback.className = invalid ? 'bad' : 'good'
@@ -145,13 +150,14 @@ function render() {
       <div class="editor-tabs flex">
         <button data-action="brand" aria-pressed="${String(tab === 'brand')}">${icon('image')}团队品牌</button>
         <button data-action="templates" aria-pressed="${String(tab === 'templates')}">${icon('sliders')}活动模板</button>
+        <button data-action="operations" aria-pressed="${String(tab === 'operations')}">${icon('users')}组织运营</button>
       </div>
       <div class="flex tools">${button('json', '查看 JSON', 'link', 'code')}${button('reset', '恢复示例', 'link', 'reset')}</div>
     </div>
     <div class="columns">
-      <div class="stack">${tab === 'brand' ? brandEditor(draft.team) : templateEditor(draft, active)}</div>
+      <div class="stack">${tab === 'brand' ? brandEditor(draft.team) : tab === 'operations' ? postEditor(draft, position) : templateEditor(draft, active)}</div>
       <aside class="preview-area">
-        <div class="flex between preview-title"><h2>${tab === 'brand' ? '首页预览' : '规则试算'}</h2><span id="validation" aria-live="polite"></span></div>
+        <div class="flex between preview-title"><h2>${tab === 'brand' ? '首页预览' : tab === 'operations' ? '组织规则预览' : '规则试算'}</h2><span id="validation" aria-live="polite"></span></div>
         <div id="preview"></div>
       </aside>
     </div>
@@ -184,12 +190,15 @@ function update(path, value) {
     else tpl.opening.leadMinutes = value
     return false
   }
+  if (path.startsWith('team.operations.') && !draft.team.operations)
+    draft.team.operations = ops.defaults(draft.team)
+  if (path.includes('.publication.')) tpl.publication = ops.publication(tpl.publication)
   const parts = path.split('.')
   const last = parts.pop()
   const target = parts.reduce((obj, key) => obj[key], draft)
   ensure(Object.hasOwn(target, last), 'INVALID', '不支持的字段')
   target[last] = last === 'approvals' ? (value ? value.split(',') : []) : value
-  return ['logo', 'cover', 'art'].includes(last)
+  return ['logo', 'cover', 'art', 'mode', 'exempt', 'initiator', 'reviewer'].includes(last)
 }
 
 app.addEventListener('input', (event) => {
@@ -198,6 +207,13 @@ app.addEventListener('input', (event) => {
   if (count) {
     reservation[count] = Number(field.value)
     return
+  }
+  if (field.dataset.list) {
+    if (!draft.team.operations) draft.team.operations = ops.defaults(draft.team)
+    const p = draft.team.operations.positions[position]
+    const key = field.dataset.list
+    p[key] = field.checked ? [...p[key], field.value] : p[key].filter((k) => k !== field.value)
+    return render()
   }
   if (cert) {
     const staff = draft.templates[active].staff
@@ -243,6 +259,10 @@ async function readFile(input) {
     image.src = data
     await image.decode()
     update(upload, data)
+  } else if (load === 'policy') {
+    ensure(file.size <= 65536, 'SIZE', '组织方案不能超过 64 KiB')
+    dialog.querySelector('[name="source"]').value = await file.text()
+    return
   } else if (load) {
     ensure(file.size <= 6 * 1024 * 1024, 'SIZE', '导入文件超过 6 MB')
     const parsed = JSON.parse(await file.text())
@@ -250,6 +270,7 @@ async function readFile(input) {
     // Check cross-file dependencies only after both files can be supplied.
     if (load === 'team') require('../core/config').validateTeam(parsed)
     else validateConfig(candidate)
+    position = 0
     draft = candidate
     active = 0
     tab = load === 'team' ? 'brand' : 'templates'
@@ -259,6 +280,63 @@ async function readFile(input) {
   toast('导入完成')
 }
 
+const samples = {
+  community: require('../examples/operations/community.json'),
+  campus: require('../examples/operations/campus.json'),
+}
+function loadPolicy() {
+  modal(
+    '载入组织方案',
+    html`<form class="stack">
+    <p>选择或粘贴模板建议、完整方案。仅更新当前配置草案，保留品牌和业务数据。模板标识、版本和资质须与本地一致，不能降低本组织最低要求。</p>
+    <div class="flex wrap">
+      ${button('sample-policy', '社区互助样例', 'soft mini', '', 'community')}
+      ${button('sample-policy', '校园服务样例', 'soft mini', '', 'campus')}
+    </div>
+    <label class="button light">选择 JSON 文件<input type="file" class="file" data-load="policy" accept=".json,application/json" aria-label="导入组织方案"></label>
+    <label class="field">建议或完整方案<textarea name="source" maxlength="65536" rows="6" required></textarea></label>
+    <button class="button primary" type="submit">核对并载入草案</button>
+  </form>`,
+  )
+  dialog.querySelector('form').onsubmit = (event) => {
+    event.preventDefault()
+    try {
+      const data = JSON.parse(new FormData(event.currentTarget).get('source'))
+      const local = ops.policyFromConfig(draft)
+      const next = ops.importDraft(draft, local, data)
+      const proposed = validateConfig(ops.applyToConfig(draft, next))
+      const impact = ops.policyImpact(draft, local, next)
+      const { risks } = ops.comparison(draft, local, next, impact)
+      function loadDraft() {
+        draft = proposed
+        position = 0
+        dialog.close()
+        render()
+        toast('已载入草案，请核对岗位与模板')
+      }
+      if (risks.length)
+        return confirm(
+          '核对审批和任职变更',
+          risks.join('。') + '。只修改本地草案。',
+          '确认载入',
+          loadDraft,
+          true,
+        )
+      loadDraft()
+    } catch (e) {
+      error(e.code ? e.message : '请提供有效的 JSON 文件')
+    }
+  }
+}
+function editPositions(next, index) {
+  draft.team.operations = {
+    positions: next.positions,
+    minimum: next.minimum,
+    defaultMode: next.defaultMode,
+  }
+  position = index
+  render()
+}
 function act(action, value) {
   if (action.startsWith('trial-')) {
     const name = action.slice(6)
@@ -276,7 +354,41 @@ function act(action, value) {
     document.getElementById('preview').innerHTML = simulator(message)
     return
   }
-  if (action === 'brand' || action === 'templates') {
+  if (action === 'post') {
+    position = Number(value)
+    return render()
+  }
+  if (action === 'new-post') {
+    const next = ops.addPosition(ops.policyFromConfig(draft))
+    return editPositions(next, next.positions.length - 1)
+  }
+  if (action === 'remove-post') {
+    const next = ops.removePosition(ops.policyFromConfig(draft), position)
+    return confirm(
+      '删除此岗位',
+      '只影响当前配置草案。',
+      '删除岗位',
+      () => {
+        dialog.close()
+        editPositions(next, 0)
+      },
+      true,
+    )
+  }
+  if (action === 'load-policy') return loadPolicy()
+  if (action === 'sample-policy') {
+    dialog.querySelector('[name="source"]').value = JSON.stringify(samples[value], null, 2)
+    return
+  }
+  if (action === 'export-hints' || action === 'export-policy') {
+    const policy = ops.validatePolicy(draft, ops.policyFromConfig(draft))
+    const hints = action === 'export-hints'
+    return download(
+      hints ? 'publication-hints.json' : 'operations.json',
+      JSON.stringify(hints ? ops.hints(draft, policy) : policy, null, 2) + '\n',
+    )
+  }
+  if (['brand', 'templates', 'operations'].includes(action)) {
     tab = action
     render()
     return window.scrollTo(0, 0)
@@ -287,6 +399,7 @@ function act(action, value) {
   }
   if (action === 'reset')
     return confirm('恢复内置示例', '将替换当前未导出的品牌和模板。', '恢复示例', () => {
+      position = 0
       draft = copy(site.defaults)
       active = 0
       dialog.close()
@@ -316,9 +429,10 @@ function act(action, value) {
   }
   if (action === 'remove-cert') {
     ensure(
-      !draft.templates.some((t) => t.staff.requires.includes(value) || t.settlement.grant === value),
+      !draft.templates.some((t) => t.staff.requires.includes(value) || t.settlement.grant === value) &&
+        !draft.team.operations?.positions.some((p) => p.requires.includes(value)),
       'LINKED',
-      '该资质已被模板引用，请先解除引用',
+      '该资质已被模板或岗位引用，请先解除引用',
     )
     delete draft.team.qualifications[value]
     return render()
@@ -347,10 +461,11 @@ function act(action, value) {
     return
   }
   if (action === 'json') {
-    const data = tab === 'brand' ? draft.team : draft.templates
+    const data =
+      tab === 'brand' ? draft.team : tab === 'operations' ? ops.policyFromConfig(draft) : draft.templates
     const code = JSON.stringify(data, null, 2)
     modal(
-      tab === 'brand' ? 'team.json' : 'templates.json',
+      tab === 'brand' ? 'team.json' : tab === 'operations' ? 'operations.json' : 'templates.json',
       html`<pre>${code}</pre><div class="actions">${button('copy', '复制 JSON', 'soft', 'copy')}</div>`,
       true,
     )

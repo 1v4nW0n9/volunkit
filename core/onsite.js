@@ -1,7 +1,33 @@
 const { ensure, text, parseTime, bool } = require('./validate')
 const rules = require('./rules')
-const { nextId, notify, interested, requireOwner, requireAdmin } = require('./event-helpers')
+const {
+  resetOpening,
+  handoffReasons,
+  proposalVersion,
+  nextId,
+  notify,
+  interested,
+  requireOwner,
+  requireAdmin,
+} = require('./event-helpers')
 
+const { personFor } = require('./organization/authority')
+function endHandoff(state, ctx, event, result) {
+  const proposal = event.handoff
+  if (!proposal) return
+  event.endedHandoffs ??= []
+  event.endedHandoffs.push({
+    ...proposal,
+    result,
+    endedAt: ctx.now,
+    endedVersion: state.revision + 1,
+    by: ctx.actorId,
+  })
+  delete event.handoff
+  const message = '本次交接申请已结束，' + handoffReasons[result] + '。'
+  notify(state, ctx, proposal.to, event, message)
+  notify(state, ctx, proposal.from, event, message)
+}
 function ownership(state, ctx, cmd, user, event) {
   const ordinary = cmd.type === 'offerHandoff'
   if (ordinary) requireOwner(event, user)
@@ -22,18 +48,24 @@ function ownership(state, ctx, cmd, user, event) {
     )
     bool(cmd.accept, '审批结果')
     if (!cmd.accept) {
-      delete event.handoff
-      notify(state, ctx, event.ownerId, event, '交接申请未获通过，当前负责人不变。')
+      endHandoff(state, ctx, event, 'rejected')
       return
     }
-  } else if (!ordinary) {
+  } else {
+    ensure(
+      (cmd.proposal === undefined ? 0 : cmd.proposal) === proposalVersion(event),
+      'STALE',
+      '交接申请已变化，请刷新后核对',
+    )
+  }
+  if (!ordinary && !reviewing) {
     ensure(
       cmd.previous === event.ownerId && cmd.ownerVersion === (event.lastTakeover?.revision || 0),
       'STALE',
       '负责人已变化，请刷新后核对',
     )
   }
-  const target = rules.memberOf(state, reviewing ? proposal.to : cmd.userId)
+  const target = personFor(state, reviewing ? proposal.to : cmd.userId, ctx.now)
   ensure(
     rules.successor(event, user, target),
     'OWNER',
@@ -42,13 +74,16 @@ function ownership(state, ctx, cmd, user, event) {
   const reason = reviewing ? proposal.reason : text(cmd.reason, '移交原因', 120)
   const from = event.ownerId
   if (ordinary) {
+    endHandoff(state, ctx, event, 'replaced')
     event.handoff = { from, to: target.id, at: ctx.now, reason, version: state.revision + 1 }
     notify(state, ctx, target.id, event, '本场负责人已申请交接给你，仍需管理员审批。')
     return
   }
-  delete event.handoff
+  if (reviewing) delete event.handoff
+  else endHandoff(state, ctx, event, 'emergency')
   event.creatorId ??= from
   event.ownerId = target.id
+  if (event.stage === 'pending' || event.stage === 'returned') event.reviewVersion = state.revision + 1
   // An older installation retained just the most recent emergency transfer.
   event.handoffs ??= event.lastTakeover ? [event.lastTakeover] : []
   event.lastTakeover = {
@@ -59,12 +94,12 @@ function ownership(state, ctx, cmd, user, event) {
     revision: state.revision + 1,
     reason,
     kind: reviewing ? 'routine' : 'emergency',
-    ...(reviewing ? { requestedAt: proposal.at } : {}),
+    ...(reviewing ? { requestedAt: proposal.at, proposal: proposal.version } : {}),
   }
   event.handoffs.push(event.lastTakeover)
   const shift = event.shift
   if (event.stage === 'published') {
-    shift.confirmations = []
+    resetOpening(state, ctx, event, 'handoff')
     shift.invite = null
     shift.paused = false
   }
@@ -186,6 +221,5 @@ function finish(state, event, ctx) {
   event.closedAt = ctx.now
   event.shift.checkin = null
   event.shift.invite = null
-  delete event.handoff
 }
-module.exports = { ownership, onsite, finish }
+module.exports = { ownership, onsite, finish, endHandoff }

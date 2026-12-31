@@ -26,6 +26,7 @@
         <label class="field">预约总人数上限<input name="people" type="number" value="{{template.audience.capacity.people || ''}}" placeholder="家庭预约可留空"/></label>
       </block>
     </view>
-    <button class="btn" form-type="submit" disabled="{{busy}}">{{editing || template.publication.review?'提交审批':'发布招募'}}</button>
+    <view wx:if="{{!editing}}" class="warning">{{publication.message}}</view>
+    <button class="btn" form-type="submit" disabled="{{busy || (!editing && !publication.allowed)}}">{{editing || publication.pending?'提交审批':'发布招募'}}</button>
   </form>
 </view>

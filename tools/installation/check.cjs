@@ -4,7 +4,7 @@ const { isDeepStrictEqual } = require('node:util')
 const read = (file) => fs.readFileSync(path.join(__dirname, file), 'utf8')
 const json = (file) => JSON.parse(read(file))
 const manual = [
-  '核对云环境归属、访问限制、管理员与成本',
+  '核对云环境归属、访问限制、首任指定、管理员任免及移交、备份与成本',
   '完成真机、并发、导入导出与回退验收',
   '核对隐私、备案、审核及发布条件',
 ]
@@ -31,7 +31,7 @@ function main() {
     ],
     [
       '页面文件完整',
-      pages.length > 0 &&
+      pages.includes('pages/operations/index') &&
         pages.every(
           (p) =>
             /^[a-z0-9_/-]+$/.test(p) &&

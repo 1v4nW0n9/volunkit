@@ -14,7 +14,7 @@ function fromActivity(state, ctx, eventId) {
   const user = userFor(state, ctx)
   const event = state.events.find((e) => e.id === eventId)
   ensure(
-    event && (user.admin || (user.id === event.ownerId && rules.hasRole(user, 'owner'))),
+    event && (user.admin || (user.id === event.ownerId && rules.canLead(event, user))),
     'FORBIDDEN',
     '仅管理员或本场负责人可以交接',
   )

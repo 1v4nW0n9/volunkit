@@ -1,0 +1,25 @@
+{
+  "format": "volunkit-publication-hints-1",
+  "templates": [
+    {
+      "id": "family_tour",
+      "version": 1,
+      "mode": "independent"
+    },
+    {
+      "id": "patrol",
+      "version": 1,
+      "mode": "none"
+    },
+    {
+      "id": "lecture",
+      "version": 1,
+      "mode": "admin_exempt"
+    },
+    {
+      "id": "training",
+      "version": 1,
+      "mode": "independent"
+    }
+  ]
+}

@@ -64,7 +64,7 @@ function primaryAction(e) {
   if (can.enroll) return button('enroll', e.enrollLabel, 'primary main-action', 'plus')
   if (can.resubmit) return button('resubmit', '修改申请', 'primary main-action', 'edit')
   if (can.review)
-    return html`<div class="flex wrap">${button('rejectEvent', '退回', 'light')}${button('acceptEvent', '通过并发布', 'primary', 'check')}</div>`
+    return html`<div class="flex wrap">${button('rejectEvent', '退回', 'light')}${can.approve && button('acceptEvent', '通过并发布', 'primary', 'check')}</div>`
   if (can.withdraw) return button('withdraw', '取消岗位报名', 'light')
   if (can.release) return button('release', '取消预约', 'light')
   return ''
@@ -179,6 +179,13 @@ function detail(e) {
         <span>${icon('location', 16)}${e.location}</span>
         ${e.staffVisible && html`<span>${icon('user', 16)}${terms.owner} · ${e.ownerName}</span>`}
       </div>
+      ${e.approvalReason && html`<p class="small">内部发布 · ${e.approvalReason}</p>`}
+      ${
+        e.submission &&
+        html`<p class="small">${e.submission.round ? '第 ' + e.submission.round + ' 轮 · ' : ''}${e.submission.by} ${e.submission.time ? e.submission.time + ' 提交' : ''} ${e.submission.decision}</p>
+        ${e.submission.earlier.map((row) => html`<p class="small">曾退回 · ${row.start} ${row.title} · ${row.location} · ${row.feedback}</p>`)}`
+      }
+      ${(e.approvalBlocked || e.leadWarning || e.status.paused) && html`<div class="warning more">${e.approvalBlocked || e.leadWarning || '暂缓新增报名与预约，原有记录保留。'}</div>`}
       ${e.feedback && html`<div class="warning more">${e.feedback}</div>`}
       ${e.urgent && html`<div class="warning more">人员不足，暂停新增预约。原有预约已保留。 ${e.own && button('urgent', '复制补招文案', 'link', 'copy')}</div>`}
       ${e.can.share && html`<div class="sharing note between flex wrap more">邀请已启用，持卡人可以继续转发。${button('copyInvite', '复制邀请文案', 'link', 'copy')}</div>`}
@@ -196,6 +203,7 @@ function detail(e) {
       ${roster(e)}
       ${e.paperRoster && html`<p class="small">纸质接续 · ${e.paperRoster.at} · ${e.paperRoster.reason}</p>`}
       ${e.paperStart && html`<p class="small">实际开场 ${e.began} · 补录于 ${e.paperStart.at} · ${e.paperStart.reason}</p>`}
+      ${e.lastEndedHandoff && html`<p class="small">最近中止的申请 · ${e.lastEndedHandoff}</p>`}
       ${e.lastTakeover && html`<p class="small">最近移交 · ${e.lastTakeover.summary}</p>`}
       ${e.delayedTo && html`<p class="warning">延至 ${e.delayedTo} 开场，结束时间不变</p>`}
       ${e.handoff && html`<div class="note">交接待审 · ${e.handoff.name} · ${e.handoff.reason}${e.can.reviewHandoff && html`<div class="flex wrap">${button('rejectHandoff', '退回交接', 'light mini')}${button('approveHandoff', '批准交接', 'primary mini')}</div>`}</div>`}
