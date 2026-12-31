@@ -1,5 +1,8 @@
 // Kept separate from the reducers so the cloud client ships no server logic.
 const reads = [
+  'opsView',
+  'opsLog',
+  'opsPreview',
   'view',
   'report',
   'archiveList',

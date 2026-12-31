@@ -13,13 +13,21 @@ Page({
   },
   onView(view) {
     if (!view.canCreate) return this.setData({ error: '仅获授权成员可以发起活动' })
-    if (!this.eventId || this.data.original) return
+    if (!this.eventId) {
+      const template = this.data.template
+      const publication = view.publication.find(
+        (b) => b.id === template.id && b.version === template.version,
+      )
+      return this.setData({ publication: publication || { allowed: false, message: '请更新模板版本' } })
+    }
+    if (this.data.original) return
     const event = view.events.find((e) => e.id === this.eventId && e.can.resubmit)
     if (!event) return this.setData({ error: '没有待修改的活动申请' })
     this.setData({ original: event, date: event.date, time: event.start.slice(11) })
   },
   template(event) {
     this.setData({ template: this.data.templates[Number(event.detail.value)] })
+    this.onView(this.data.view)
   },
   date(event) {
     this.setData({ date: event.detail.value })

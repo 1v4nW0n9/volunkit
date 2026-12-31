@@ -1,4 +1,5 @@
-const { ensure, object, keys, text, integer, oneOf, identifier, bool, copy } = require('./validate')
+const { ensure, object, keys, text, integer, oneOf, identifier, copy } = require('./validate')
+const org = require('./organization/policy')
 
 const ART = ['estuary', 'forest', 'night', 'meadow']
 const TERMS = ['owner', 'admin', 'publisher', 'member', 'household', 'individual']
@@ -38,6 +39,7 @@ function validateTeam(t) {
       'inviteTitle',
       'card',
       'qualifications',
+      'operations',
     ],
     'team',
   )
@@ -78,6 +80,7 @@ function validateTeam(t) {
     identifier(key, '资质标识')
     text(t.qualifications[key], '资质名称', 18)
   }
+  if (t.operations !== undefined) org.validateOrganization(t, t.operations)
   return t
 }
 
@@ -103,8 +106,7 @@ function validateTemplate(t, team, packed = false) {
   text(t.name, '模板名称', 18)
   image(t.art, ART, '模板插画', packed)
   integer(t.minutes, '计划时长', 1, 1440)
-  keys(t.publication, ['review'], '发布规则')
-  bool(t.publication.review, '需要审批')
+  org.publication(t.publication)
   const s = t.staff
   keys(s, ['role', 'minimum', 'maximum', 'signup', 'requires'], '招募规则')
   text(s.role, '岗位名称', 12)
@@ -173,6 +175,7 @@ function validateConfig(config) {
     ensure(!ids.has(item.id), 'INVALID', '模板标识重复 ' + item.id)
     ids.add(item.id)
   }
+  org.validatePolicy(config, org.policyFromConfig(config))
   return config
 }
 

@@ -1,13 +1,14 @@
 <view class="page" style="{{theme}}">
   <view wx:if="{{error}}" class="panel empty">{{error}}<button class="soft space" bindtap="refresh">刷新</button></view>
-  <block wx:elif="{{view.me.admin}}">
+  <block wx:elif="{{view.me.admin || view.me.superAdmin}}">
     <view class="panel" wx:if="{{!selected}}">
       <view class="title">团队成员 · {{view.paging.members.total}}</view>
-      <view class="sub gap">线下核实身份与资质后再授权。管理权限由云端单独维护。</view>
+      <view class="sub gap">线下核实身份与资质后再授权。{{view.opsVersion?'管理任职由超级管理员办理，岗位和任务见组织运营。':'未启用组织运营，请联系部署人。'}}</view>
       <view wx:for="{{view.members}}" wx:key="id" class="line">
         <view class="grow">
           <view class="strong">{{item.name}} · {{item.roleLabel}}</view>
-          <view class="sub">{{item.qualificationLabel}}</view>
+          <view class="sub">{{item.statusLabel}} · {{item.qualificationLabel}}</view>
+          <view class="sub" wx:if="{{view.opsVersion}}">{{item.superAdmin?'超级管理员 · ':''}}{{item.admin?'业务管理生效':item.manager?'管理任职未生效':'无管理任职'}}</view>
           <view class="tiny">账号 {{item.id}}</view>
         </view>
         <button wx:if="{{item.id!==view.me.id}}" class="soft small" data-id="{{item.id}}" bindtap="select">{{item.status==='applying'?'审核':'管理'}}</button>
@@ -23,7 +24,21 @@
       <view class="panel space">
         <view class="title">{{selected.name}} · {{selected.statusLabel}}</view>
         <view class="tiny">{{selected.id}}</view>
-        <view class="h2 section">角色权限</view>
+        <block wx:if="{{view.opsVersion}}">
+          <view class="h2 section">管理任职</view>
+          <view class="sub gap">{{selected.superAdmin?'超级管理员 · ':''}}{{selected.admin?'业务管理生效':selected.manager?'任职未生效，检查资质和任期':'无管理任职'}}</view>
+          <view wx:if="{{view.me.superAdmin && selected.status==='active'}}">
+            <button wx:if="{{!selected.manager}}" class="btn space" disabled="{{busy}}" data-action="opsAppoint" bindtap="manage">任命业务管理员</button>
+            <button wx:else class="negative space" disabled="{{busy}}" data-action="opsRevoke" bindtap="manage">撤销业务管理员</button>
+            <button class="soft gap" disabled="{{busy}}" data-action="opsOffer" bindtap="manage">向其移交超级管理员</button>
+          </view>
+          <view wx:if="{{selected.projectAuthorized}}" class="warning">该成员另有协作项目授权。仅撤销管理权后仍可按原分工办理，请核对是否也要撤销项目授权。</view>
+          <view wx:if="{{selected.manager}}" class="warning">{{selected.superAdmin?'暂停前请先完成超级管理员移交。':'暂停前请先由超级管理员撤销管理任职。'}}</view>
+          <button class="link" bindtap="operations">查看组织运营与任职条件 ›</button>
+        </block>
+        <block wx:if="{{view.me.admin}}">
+        <view class="h2 section">普通岗位</view>
+        <view wx:if="{{view.opsVersion}}" class="sub gap">勾选后仍须满足岗位资质、名额和审批规则。申请制岗位请本人到「组织运营」申请。</view>
         <view wx:for="{{roles}}" wx:key="key" class="line">
           <text>{{item.label}}</text><switch color="{{team.theme.primary}}" checked="{{item.checked}}" data-group="roles" data-index="{{index}}" bindchange="toggle"/>
         </view>
@@ -37,10 +52,13 @@
             <button class="link" wx:if="{{item.date}}" data-index="{{index}}" bindtap="expiry">清除到期日</button>
           </view>
         </view>
+        </block>
       </view>
+      <block wx:if="{{view.me.admin}}">
       <button class="btn" data-status="active" bindtap="update" disabled="{{busy}}">确认在册并保存</button>
       <button wx:if="{{selected.status==='active'}}" class="negative space" data-status="suspended" bindtap="update">暂停成员资格</button>
       <button wx:if="{{selected.status==='applying'}}" class="negative space" data-status="declined" bindtap="update">退回申请</button>
+      </block>
     </block>
   </block>
 </view>

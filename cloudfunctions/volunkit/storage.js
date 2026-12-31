@@ -4,6 +4,7 @@
 const { createHash } = require('node:crypto')
 const { verifiedEvent } = require('../../core/archive')
 const { ensure } = require('../../core/validate')
+const { LOG_PAGE, pager } = require('../../core/organization/projection')
 const { WECHAT_LIMIT: PROJECT_LIMIT } = require('../../core/work/transfer')
 const COLLECTION = 'volunkit'
 const MAX_BYTES = 800 * 1024
@@ -110,6 +111,22 @@ async function expandArchive(source, appId, state, eventId) {
   state.archives[index] = expanded
   return state
 }
+const operationsId = (index) => 'operations_log_' + index
+async function expandLog(source, appId, state, page) {
+  const count = state.organization.sequence
+  const first = count - pager(count, page, LOG_PAGE).page * LOG_PAGE
+  const entries = []
+  for (let i = first; i > Math.max(0, first - LOG_PAGE); i--) {
+    const { data } = await ref(source, operationsId(i)).get()
+    ensure(
+      data && data.appId === appId && data.teamKey === state.teamKey && data.entry?.index === i,
+      'STORAGE',
+      '变更记录缺失或团队不符',
+    )
+    entries.push(data.entry)
+  }
+  return { ...state, operationsLog: entries }
+}
 function snapshot(input) {
   const state = { ...input }
   if (state.workspace) {
@@ -159,7 +176,17 @@ function encode(appId, input, previous) {
   ensure(sizeOf(data) <= MAX_BYTES, 'LIMIT', '活动与权限记录已达试点上限，请联系维护人备份并迁移')
   return { data, writes }
 }
-const growth = new Set(['apply', 'create', 'resubmit', 'book', 'enroll', 'assign'])
+const growth = new Set([
+  'apply',
+  'create',
+  'resubmit',
+  'book',
+  'enroll',
+  'assign',
+  'opsAssign',
+  'opsImport',
+  'opsApply',
+])
 async function save(tx, appId, stored, updated, type) {
   // Only the catalog travels with normal operations. The detail and its
   // index change together, never as separate calls from the client.
@@ -178,7 +205,24 @@ async function save(tx, appId, stored, updated, type) {
     const entry = stored.archives.find((a) => a.summary.id === updated.events[0].id)
     archiveRemove = archiveId(entry)
   }
-  const { data, writes } = encode(appId, updated, stored)
+  // The single deployment document remains the common write-conflict point.
+  // Governance entries survive activity audit compaction without growing it.
+  const { operationsLog = [], ...durable } = updated
+  const begin = stored.organization?.sequence || 0
+  ensure(
+    begin + operationsLog.length === (durable.organization?.sequence || 0),
+    'STORAGE',
+    '组织记录序号不连续',
+  )
+  const { data, writes } = encode(appId, durable, stored)
+  for (const [i, entry] of operationsLog.entries()) {
+    ensure(
+      entry.index === begin + i + 1 && sizeOf(entry) < MAX_BYTES - 512,
+      'STORAGE',
+      '组织记录写入失败',
+    )
+    await ref(tx, operationsId(entry.index)).set({ data: { appId, teamKey: stored.teamKey, entry } })
+  }
   if (archiveWrite) await ref(tx, archiveWrite.id).set({ data: archiveWrite.data })
   if (archiveRemove) await ref(tx, archiveRemove).remove()
   if (growth.has(type)) {
@@ -219,6 +263,8 @@ module.exports = {
   ref,
   expand,
   expandArchive,
+  expandLog,
+  operationsId,
   archiveId,
   save,
   usage,

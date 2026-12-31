@@ -5,7 +5,6 @@ const {
   ensure,
   copy,
   text,
-  integer,
   oneOf,
   bool,
   object,
@@ -16,6 +15,14 @@ const {
 const rules = require('./rules')
 const { snapshot } = require('./config')
 const service = require('./service')
+const { actorFor, checkTeam, decision, holds } = require('./organization/authority')
+const {
+  syncMember,
+  checkVersion,
+  checkRoles,
+  checkQualifications,
+  journal,
+} = require('./organization/appointments')
 
 function emptyState(teamKey) {
   return {
@@ -32,7 +39,7 @@ function emptyState(teamKey) {
 }
 
 function userFor(state, ctx) {
-  return { ...rules.memberOf(state, ctx.actorId), admin: ctx.admin === true }
+  return actorFor(state, ctx)
 }
 
 function checkContext(state, ctx) {
@@ -41,11 +48,7 @@ function checkContext(state, ctx) {
     'AUTH',
     '请重新登录',
   )
-  ensure(
-    state && state.schema === 1 && ctx.config.team.key === state.teamKey,
-    'DEPLOYMENT',
-    '部署标识或数据版本不匹配',
-  )
+  checkTeam(state, ctx)
 }
 
 // Re-evaluate current qualifications on every change. The policy snapshot and the
@@ -89,18 +92,10 @@ function manageMember(state, ctx, cmd, user) {
   const target = state.members.find((m) => m.id === cmd.userId)
   ensure(target && target.id !== user.id, 'FORBIDDEN', '成员不存在或正在尝试修改自己的授权')
   oneOf(cmd.status, ['active', 'suspended', 'declined'], '成员状态')
-  ensure(
-    Array.isArray(cmd.roles) && new Set(cmd.roles).size === cmd.roles.length,
-    'INVALID',
-    '角色列表无效',
-  )
-  for (const role of cmd.roles) oneOf(role, ['owner', 'publisher'], '成员角色')
-  object(cmd.qualifications, '资质列表')
-  for (const [key, until] of Object.entries(cmd.qualifications)) {
-    oneOf(key, Object.keys(ctx.config.team.qualifications), '资质类型')
-    if (until !== null) integer(until, '资质有效期', 1, 8640000000000000)
-  }
-  if (cmd.status !== 'active' || !cmd.roles.includes('owner')) {
+  const previous = { ...target }
+  checkRoles(cmd.roles)
+  checkQualifications(ctx.config.team, cmd.qualifications)
+  if (cmd.status !== 'active' || (!state.organization && !cmd.roles.includes('owner'))) {
     ensure(
       !state.events.some((e) => e.ownerId === target.id && !['closed', 'cancelled'].includes(e.stage)),
       'OWNER_BUSY',
@@ -118,6 +113,7 @@ function manageMember(state, ctx, cmd, user) {
   }
   target.roles = cmd.status === 'active' ? [...cmd.roles] : []
   target.qualifications = cmd.status === 'active' ? copy(cmd.qualifications) : {}
+  if (state.organization) syncMember(state, ctx, cmd, user, previous)
   notify(
     state,
     ctx,
@@ -146,12 +142,21 @@ function eventFields(cmd, now) {
 function create(state, ctx, cmd, user) {
   ensure(rules.hasRole(user, 'owner'), 'FORBIDDEN', '需要发起活动的权限')
   const policy = snapshot(ctx.config, cmd.templateId, cmd.overrides, cmd.templateVersion)
+  const { allowed, pending, ...basis } = decision(state, ctx, user, policy)
+  ensure(allowed, 'FORBIDDEN', '没有该模板的发起岗位或有效资质')
+  if (state.organization) ensure(cmd.templateVersion === policy.version, 'TEMPLATE', '请核对模板版本')
   const event = {
     id: nextId(state, 'e'),
     ownerId: user.id,
     ...eventFields(cmd, ctx.now),
     createdAt: ctx.now,
-    stage: policy.publication.review ? 'pending' : 'published',
+    stage: pending ? 'pending' : 'published',
+    approval: {
+      ...basis,
+      at: ctx.now,
+      organizationVersion: state.organization?.version || 0,
+      by: user.id,
+    },
     rules: policy,
     qualificationNames: copy(ctx.config.team.qualifications),
     feedback: '',
@@ -177,7 +182,7 @@ function updateEvent(state, ctx, cmd, user, event) {
     return
   }
   if (cmd.type === 'review') {
-    requireAdmin(user)
+    ensure(holds(user, event.approval?.reviewer || 'admin'), 'FORBIDDEN', '需要本模板指定的复核岗位')
     ensure(
       event.ownerId !== user.id && event.creatorId !== user.id,
       'FORBIDDEN',
@@ -187,6 +192,7 @@ function updateEvent(state, ctx, cmd, user, event) {
     bool(cmd.accept, '审批结果')
     if (cmd.accept) ensure(event.startsAt > ctx.now, 'DATE', '活动已过期，请退回修改')
     event.stage = cmd.accept ? 'published' : 'returned'
+    event.lastReview = { at: ctx.now, by: user.id, accepted: cmd.accept }
     event.feedback = cmd.accept ? '' : text(cmd.reason, '退回原因', 160)
     notify(
       state,
@@ -506,6 +512,11 @@ function dispatch(state, ctx, cmd) {
     return {}
   }
   if (cmd.type === 'apply') {
+    ensure(
+      !(user.superAdmin && state.organization?.founderPending),
+      'STAGE',
+      '请在「组织运营」办理首次建队登记',
+    )
     ensure(['visitor', 'declined'].includes(user.status), 'STAGE', '请勿重复申请')
     ensure(
       state.members.filter((m) => m.status === 'applying').length < 100,
@@ -575,10 +586,22 @@ function execute(original, ctx, cmd) {
   checkContext(original, ctx)
   object(cmd, '请求')
   ensure(typeof cmd.type === 'string', 'INVALID', '请选择操作')
+  const actor = actorFor(original, ctx)
+  // Revocation also applies to cached replies and open forms.
+  if (['member', 'maintain', 'takeover', 'reviewHandoff'].includes(cmd.type)) requireAdmin(actor)
+  if (cmd.type === 'review') {
+    const event = original.events.find((e) => e.id === cmd.eventId)
+    ensure(holds(actor, event?.approval?.reviewer || 'admin'), 'FORBIDDEN', '需要当前有效的复核岗位')
+  }
   const { before: prior, digest } = replay(original, ctx, cmd)
   if (prior) {
     return { state: original, result: copy(prior.result), replayed: true }
   }
+  if (
+    original.organization &&
+    ['create', 'review', 'member', 'takeover', 'reviewHandoff'].includes(cmd.type)
+  )
+    checkVersion(original.organization, cmd.opsVersion)
   if (cmd.type === 'read' && !original.messages.some((m) => m.to === ctx.actorId && !m.read)) {
     return { state: original, result: { ok: true }, replayed: false }
   }
@@ -593,10 +616,19 @@ function execute(original, ctx, cmd) {
     records: original.records.slice(),
     messages: cmd.type === 'read' ? original.messages.map((m) => ({ ...m })) : original.messages.slice(),
   }
+  if (original.organization && ['member', 'grant'].includes(cmd.type))
+    state.organization = copy(original.organization)
   if (cmd.type === 'member' && original.workspace)
     state.workspace = { ...original.workspace, grants: original.workspace.grants.map((g) => ({ ...g })) }
   for (const event of state.events) reconcile(state, ctx, event)
   const result = { ok: true, ...dispatch(state, ctx, cmd) }
+  if (cmd.type === 'grant' && state.organization) {
+    state.organization.version++
+    journal(state, ctx, cmd, cmd.userId, rules.memberOf(original, cmd.userId).qualifications, {
+      qualifications: rules.memberOf(state, cmd.userId).qualifications,
+      eventId: cmd.eventId,
+    })
+  }
   const membershipChanged = cmd.type === 'member' || cmd.type === 'grant'
   for (const event of state.events)
     if (membershipChanged || event.id === result.eventId) reconcile(state, ctx, event)

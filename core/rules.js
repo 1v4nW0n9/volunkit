@@ -3,17 +3,7 @@
 const { ensure, RuleError } = require('./validate')
 const { capacity, partySize, inWindow } = require('./service')
 
-function memberOf(state, id) {
-  return (
-    state.members.find((m) => m.id === id) || {
-      id,
-      name: '',
-      status: 'visitor',
-      roles: [],
-      qualifications: {},
-    }
-  )
-}
+const { memberOf, canLead, canReview } = require('./organization/authority')
 
 function hasRole(person, role) {
   return person.status === 'active' && person.roles.includes(role)
@@ -34,7 +24,8 @@ function hasInvite(event, token) {
 }
 
 function canSee(event, user, token) {
-  if (user.admin || event.ownerId === user.id) return true
+  if (user.admin || (event.ownerId === user.id && canLead(event, user)) || canReview(event, user))
+    return true
   if (['pending', 'returned'].includes(event.stage)) return false
   if (user.status === 'active' || participant(event, user.id) || booking(event, user.id)) return true
   return hasInvite(event, token) && event.stage === 'published'
@@ -205,7 +196,7 @@ function successor(event, admin, person) {
   return (
     person.id !== admin.id &&
     person.id !== event.ownerId &&
-    hasRole(person, 'owner') &&
+    canLead(event, person) &&
     !participant(event, person.id) &&
     !event.shift.participants.some((p) => p.userId === person.id && p.checkedAt) &&
     !booking(event, person.id)
@@ -261,7 +252,7 @@ function canSubstitute(event, person, now) {
   )
 }
 function canConfirm(event, user, step) {
-  if (step === 'event_owner') return event.ownerId === user.id && hasRole(user, 'owner')
+  if (step === 'event_owner') return event.ownerId === user.id && canLead(event, user)
   if (step === 'publisher')
     return hasRole(user, 'publisher') && !event.shift.confirmations.some((c) => c.by === user.id)
   return false
@@ -270,7 +261,7 @@ function canConfirm(event, user, step) {
 function canShare(event, user) {
   const approvals = event.rules.opening.approvals
   if (approvals.includes('publisher')) return hasRole(user, 'publisher')
-  return user.id === event.ownerId && hasRole(user, 'owner')
+  return user.id === event.ownerId && canLead(event, user)
 }
 
 function mayStart(state, event, ctx) {
@@ -297,6 +288,8 @@ function reasonFor(check) {
 
 module.exports = {
   memberOf,
+  canLead,
+  canReview,
   hasRole,
   participant,
   booking,

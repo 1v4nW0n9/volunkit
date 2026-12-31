@@ -1,4 +1,6 @@
 const { keys, ensure, object } = require('./validate')
+const { actorFor } = require('./organization/authority')
+const { organizationOperations, operation } = require('./organization/request')
 const { requestedScreen } = require('./activity-pages')
 const { execute } = require('./engine')
 const { project, serviceReport } = require('./view')
@@ -7,13 +9,22 @@ const archive = require('./archive')
 const { actions, requestWork } = require('./work/wechat')
 
 const fields = {
-  create: ['templateId', 'templateVersion', 'title', 'location', 'note', 'start', 'overrides'],
+  create: [
+    'opsVersion',
+    'templateId',
+    'templateVersion',
+    'title',
+    'location',
+    'note',
+    'start',
+    'overrides',
+  ],
   resubmit: ['title', 'location', 'note', 'start'],
-  review: ['accept', 'reason'],
+  review: ['opsVersion', 'accept', 'reason'],
   cancel: ['reason'],
-  takeover: ['userId', 'previous', 'ownerVersion', 'reason'],
+  takeover: ['opsVersion', 'userId', 'previous', 'ownerVersion', 'reason'],
   offerHandoff: ['userId', 'reason'],
-  reviewHandoff: ['proposal', 'accept'],
+  reviewHandoff: ['opsVersion', 'proposal', 'accept'],
   substitute: ['userId', 'out', 'reason'],
   delay: ['until', 'reason'],
   abort: ['reason'],
@@ -36,7 +47,7 @@ const fields = {
   grant: ['userId'],
   close: [],
   apply: ['name'],
-  member: ['userId', 'status', 'roles', 'qualifications'],
+  member: ['opsVersion', 'userId', 'status', 'roles', 'qualifications'],
   read: [],
   maintain: [],
 }
@@ -45,6 +56,8 @@ const fields = {
 function request(state, ctx, input) {
   object(input, '请求')
   const { type, token } = input
+  if (state.organization) ctx = { ...ctx, admin: actorFor(state, ctx).admin }
+  if (organizationOperations.includes(type)) return operation(state, ctx, input)
   if (archive.operations.includes(type)) return archive.archiveRequest(state, ctx, input)
   if (typeof type === 'string' && Object.prototype.hasOwnProperty.call(actions, type))
     return requestWork(state, ctx, input)
@@ -111,6 +124,7 @@ function request(state, ctx, input) {
 }
 
 const operations = [
+  ...organizationOperations,
   ...archive.operations,
   ...Object.keys(fields),
   ...Object.keys(actions),

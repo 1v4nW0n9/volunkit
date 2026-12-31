@@ -30,7 +30,7 @@ function note(label, content = '') {
   return html`<div class="small full">${label}${content}</div>`
 }
 
-function compose(editing, run) {
+function compose(editing, run, publication) {
   const next = localTime(Date.now() + 7 * 86400000).slice(0, 10)
   const e = editing || {}
   let tpl = editing ? null : templates[0]
@@ -61,7 +61,13 @@ function compose(editing, run) {
       ${a && a.unit === 'household' && field('children', '儿童名额', a.capacity.children, 'number', html`min="1" max="1000"`, false)}
       ${a && html`<label class="field">预约总人数上限<input type="number" name="people" min="${a.unit === 'household' ? 2 : 1}" value="${a.capacity.people}" placeholder="可不设上限" ${a.unit === 'individual' ? html`required` : ''}></label>`}
     `
-    dialog.querySelector('[type=submit]').textContent = tpl.publication.review ? '提交审批' : '发布招募'
+    const decision = publication.find((b) => b.id === tpl.id && b.version === tpl.version)
+    const submit = dialog.querySelector('[type=submit]')
+    submit.textContent = decision?.pending ? '提交审批' : '发布招募'
+    submit.disabled = !decision?.allowed
+    dialog
+      .querySelector('#parameters')
+      .insertAdjacentHTML('beforeend', note(decision?.message || '请核对模板版本'))
   }
   picker.onchange = parameters
   parameters()
@@ -110,7 +116,7 @@ function member(m, run) {
     <div class="note full">${m.name} · ${m.statusLabel}<small>账号 ${m.id}</small></div>
     <label class="field full">在册状态<select name="status"><option value="active">确认在册</option>
     ${m.status === 'applying' ? html`<option value="declined">退回申请</option>` : html`<option value="suspended" ${m.status === 'suspended' ? html`selected` : ''}>暂停成员资格</option>`}</select></label>
-    <div class="full"><strong>角色权限</strong><div class="flex wrap">${roleKeys.map((key) => html`<label class="check"><input type="checkbox" name="role-${key}" ${m.roles.includes(key) ? html`checked` : ''}>${team.terms[key]}</label>`)}</div></div>
+    <div class="full"><strong>角色权限</strong><div class="flex wrap">${roleKeys.map((key) => html`<label class="check"><input type="checkbox" name="role-${key}" ${(m.appointed || m.roles).includes(key) ? html`checked` : ''}>${team.terms[key]}</label>`)}</div></div>
     <div class="full"><strong>业务资质</strong><small>仅勾选已核实的项目，到期日期留空即为长期有效。</small></div>
     ${Object.entries(team.qualifications).map(
       ([key, label]) => html`
@@ -142,11 +148,11 @@ function member(m, run) {
   )
 }
 
-function enter(type, e, id, run) {
+function enter(type, e, id, run, publication) {
   const person = e && e.roster && e.roster.find((row) => row.userId === id)
   switch (type) {
     case 'create':
-      return compose(null, run)
+      return compose(null, run, publication)
     case 'resubmit':
       return compose(e, run)
     case 'apply':

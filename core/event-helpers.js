@@ -33,7 +33,7 @@ function requireAdmin(person) {
 
 function requireOwner(event, person) {
   ensure(
-    event.ownerId === person.id && rules.hasRole(person, 'owner'),
+    event.ownerId === person.id && rules.canLead(event, person),
     'FORBIDDEN',
     '仅本场负责人可以操作',
   )

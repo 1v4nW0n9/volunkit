@@ -1,3 +1,6 @@
+const { initialize } = require('../core/organization/governance')
+const { install, current, occupancy } = require('../core/organization/appointments')
+const { post } = require('../core/organization/policy')
 const { readOnly } = require('../core/operations')
 const { emptyState, execute } = require('../core/engine')
 const { request } = require('../core/request')
@@ -19,6 +22,8 @@ function demoContext(config, actorId, now) {
   return {
     actorId,
     admin: actorId === 'admin',
+    bootstrap: 'admin',
+    legacyAdmins: ['admin'],
     demo: true,
     now,
     config,
@@ -50,6 +55,29 @@ const sample = {
   ],
 }
 
+// Isolated demo fixtures. Give the synthetic host and reviewer the actual
+// posts required by the team's templates. No demo assignments ship to a team.
+function setupPosts(state, config, now, host = 'owner') {
+  if (!config.team.operations) return
+  const qualifications = Object.fromEntries(
+    Object.keys(config.team.qualifications).map((k) => [k, null]),
+  )
+  state.members.push({ id: 'admin', name: '陆宁', at: now, status: 'active', roles: [], qualifications })
+  const ctx = demoContext(config, 'admin', now)
+  initialize(state, ctx, { type: 'opsInitialize', requestId: 'initial-demo' })
+  const org = state.organization
+  for (const [field, userId] of [
+    ['initiator', host],
+    ['reviewer', 'admin'],
+  ]) {
+    for (const rule of org.policy.templates) {
+      const p = post(org.policy, rule[field])
+      if (!current(org, userId, p.id) && (p.maximum === null || occupancy(org, p, now) < p.maximum))
+        install(state, ctx, userId, p, 'assign')
+    }
+  }
+}
+
 function seed(config, now) {
   let state = emptyState(config.team.key)
   const qualified = {}
@@ -75,9 +103,11 @@ function seed(config, now) {
       qualifications: id === 'newcomer' ? {} : { ...qualified },
     })
   }
+  setupPosts(state, config, now)
   let seq = 0
   function act(id, type, args) {
     const { state: next, result } = execute(state, demoContext(config, id, now), {
+      ...(state.organization ? { opsVersion: state.organization.version } : {}),
       ...args,
       type,
       requestId: 'fixture_' + ++seq,
@@ -97,8 +127,19 @@ function seed(config, now) {
     const start = localTime(
       first + (Math.floor(i / 2) * 7 + (i % 2)) * day + [9.5, 8, 19, 14][i % 4] * 3600000,
     )
-    const eventId = act('owner', 'create', { templateId: tpl.id, title, location, note, start })
-    if (tpl.publication.review) act('admin', 'review', { eventId, accept: true })
+    const eventId = act('owner', 'create', {
+      templateId: tpl.id,
+      templateVersion: tpl.version,
+      title,
+      location,
+      note,
+      start,
+    })
+    if (state.events[0].stage === 'pending') {
+      if (state.organization && !current(state.organization, 'admin', state.events[0].approval.reviewer))
+        return
+      act('admin', 'review', { eventId, accept: true })
+    }
     // Leave one place to fill in the guided example, including custom minimums.
     // Preload large rosters as fixtures to avoid hundreds of state copies on startup.
     const count = Math.max(i === 0 ? 0 : 1, tpl.staff.minimum - 1)
@@ -153,7 +194,7 @@ function localSession(config, storage, clock = Date.now) {
     if (!readOnly(cmd.type)) cmd.requestId = cmd.requestId || requestId()
     if (
       cmd.type !== 'report' &&
-      !/^(?:workspace|archive|restoreEvent)/.test(cmd.type) &&
+      !/^(?:ops|workspace|archive|restoreEvent)/.test(cmd.type) &&
       !cmd.token &&
       saved.token
     )
@@ -180,4 +221,4 @@ function localSession(config, storage, clock = Date.now) {
   return { call, identities, select, reset, actor: () => saved.actor }
 }
 
-module.exports = { seed, people, localSession, demoContext }
+module.exports = { seed, people, localSession, demoContext, setupPosts }

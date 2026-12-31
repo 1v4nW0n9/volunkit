@@ -179,6 +179,7 @@ function detail(e) {
         <span>${icon('location', 16)}${e.location}</span>
         ${e.staffVisible && html`<span>${icon('user', 16)}${terms.owner} · ${e.ownerName}</span>`}
       </div>
+      ${e.approvalReason && html`<p class="small">内部发布 · ${e.approvalReason}</p>`}
       ${e.feedback && html`<div class="warning more">${e.feedback}</div>`}
       ${e.urgent && html`<div class="warning more">人员不足，暂停新增预约。原有预约已保留。 ${e.own && button('urgent', '复制补招文案', 'link', 'copy')}</div>`}
       ${e.can.share && html`<div class="sharing note between flex wrap more">邀请已启用，持卡人可以继续转发。${button('copyInvite', '复制邀请文案', 'link', 'copy')}</div>`}

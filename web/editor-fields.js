@@ -1,4 +1,5 @@
 const { html, icon, button, site } = require('./base')
+const { templateControls } = require('./operations-editor')
 const { ART } = require('../core/config')
 const arts = { estuary: '河口白鹭', forest: '森林步道', night: '星空观测', meadow: '山野花草' }
 
@@ -13,9 +14,6 @@ function input(path, label, value, type = 'text', extra = '') {
 }
 function select(path, label, value, options) {
   return html`<label class="field">${label}<select data-path="${path}">${options.map(([key, title]) => option(key, title, value))}</select></label>`
-}
-function check(path, label, value) {
-  return html`<label class="check"><input type="checkbox" data-path="${path}" ${value ? html`checked` : ''}>${label}</label>`
 }
 function asset(path, label, value, logo = false) {
   return html`<div class="asset full">
@@ -130,7 +128,7 @@ function templateEditor(config, active) {
       ${input(p + 'version', '版本', tpl.version, 'number', html`min="1"`)}
       ${input(p + 'minutes', '计划分钟', tpl.minutes, 'number', html`min="1" max="1440"`)}
       ${asset(p + 'art', '活动插图', tpl.art)}
-      <div class="full">${check(p + 'publication.review', '发起后须由' + team.terms.admin + '审批', tpl.publication.review)}</div>
+      ${templateControls(config, active)}
     </div>
   </section>
   ${section(

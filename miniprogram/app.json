@@ -4,6 +4,7 @@
     "pages/event/index",
     "pages/compose/index",
     "pages/members/index",
+    "pages/operations/index",
     "pages/project/index"
   ],
   "window": {

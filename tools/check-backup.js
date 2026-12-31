@@ -2,9 +2,17 @@
  * raw parse failures or application secrets, and never write to the source. */
 const fs = require('node:fs')
 const { ensure } = require('../core/validate')
+const { canonical } = require('../core/history')
+const { validLeadership } = require('../core/organization/authority')
 const { restore } = require('../core/work/portable')
 const { verifyCredits } = require('../core/archive')
-const { expand, expandArchive, snapshot, usage } = require('../cloudfunctions/volunkit/storage')
+const {
+  expand,
+  expandArchive,
+  snapshot,
+  usage,
+  operationsId,
+} = require('../cloudfunctions/volunkit/storage')
 
 function documents(text) {
   const raw = text.replace(/^\uFEFF/, '').trim()
@@ -22,9 +30,101 @@ function documents(text) {
   }
   return docs
 }
+// Rebuild the succession, current policy and operating credits from the
+// independently stored history. A syntactically valid but mixed export (for
+// example, yesterday's deployment with today's rows) is not restorable.
+function verifyOperations(docs, read, stored, appId) {
+  const credits = new Map()
+  const org = stored.organization
+  if (stored.schema === 1) {
+    ensure(!org, 'BACKUP', '组织运营版本异常')
+    return credits
+  }
+  ensure(validLeadership(org) && org.sequence < docs.size, 'BACKUP', '管理任职或组织版本异常')
+  let steward,
+    policy,
+    policyVersion = 0
+  for (let i = 1; i <= org.sequence; i++) {
+    const id = operationsId(i)
+    const row = docs.get(id)
+    const e = row?.entry
+    ensure(
+      row?.appId === appId &&
+        row.teamKey === stored.teamKey &&
+        e?.index === i &&
+        e.version === i &&
+        e.actor &&
+        e.target &&
+        e.result &&
+        Number.isSafeInteger(e.at),
+      'BACKUP',
+      '组织变更记录不完整',
+    )
+    if (i === 1) {
+      ensure(e.type === 'opsInitialize' && e.actor === e.after.steward, 'BACKUP', '缺少组织初始化记录')
+      steward = e.after.steward
+      policy = e.after.policy
+      policyVersion++
+    } else if (e.type === 'opsAccept' || e.type === 'opsRecover') {
+      ensure(
+        e.before.steward === steward && e.after.steward === e.actor && e.actor !== steward,
+        'BACKUP',
+        '管理移交记录异常',
+      )
+      steward = e.after.steward
+    } else if (e.type === 'opsPolicy') {
+      ensure(
+        e.actor === steward && canonical(e.before) === canonical(policy),
+        'BACKUP',
+        '审批方案版本断开',
+      )
+      policy = e.after
+      policyVersion++
+    } else if (e.type === 'opsVerify' && e.after?.status === 'completed' && e.after.minutes) {
+      ensure(
+        e.before?.id &&
+          !credits.has(e.before.id) &&
+          e.target === e.before.userId &&
+          e.actor !== e.target &&
+          e.before.minutes === e.after.minutes,
+        'BACKUP',
+        '组织运营核定记录异常',
+      )
+      credits.set(e.before.id, e)
+    }
+    ensure(e.policyVersion === policyVersion, 'BACKUP', '规则版本不连续')
+    read.add(id)
+  }
+  ensure(
+    steward === org.steward &&
+      policyVersion === org.policyVersion &&
+      canonical(policy) === canonical(org.policy),
+    'BACKUP',
+    '现任管理人或规则与日志不符',
+  )
+  const terms = new Set()
+  for (const a of org.appointments) {
+    const key = a.userId + ':' + a.position
+    ensure(
+      a.userId &&
+        org.policy.positions.some((p) => p.id === a.position) &&
+        !terms.has(key) &&
+        Number.isSafeInteger(a.since) &&
+        (a.until === null || (Number.isSafeInteger(a.until) && a.until > a.since)),
+      'BACKUP',
+      '组织任职缺失或重复',
+    )
+    terms.add(key)
+  }
+  return credits
+}
 async function inspectBackup(docs, expected) {
   const main = docs.get('deployment')
-  ensure(main?.appId && main.state?.schema === 1 && main.state.teamKey, 'BACKUP', '缺少部署记录')
+  ensure(
+    main?.appId && [1, 2].includes(main.state?.schema) && main.state.teamKey,
+    'BACKUP',
+    '缺少部署记录',
+  )
   const { state: stored, appId } = main
   if (expected)
     ensure(
@@ -34,6 +134,7 @@ async function inspectBackup(docs, expected) {
     )
   const plan = usage(appId, stored)
   const read = new Set(['deployment'])
+  const operations = verifyOperations(docs, read, stored, appId)
   const source = {
     collection: () => ({
       doc: (id) => ({
@@ -57,10 +158,30 @@ async function inspectBackup(docs, expected) {
   for (const record of records) {
     ensure(record.id && !creditIds.has(record.id), 'BACKUP', '工时记录编号缺失或重复')
     creditIds.add(record.id)
+    if (record.kind === 'operations') {
+      const credit = operations.get(record.taskId)
+      ensure(
+        credit &&
+          record.eventId === 'operations' &&
+          record.userId === credit.target &&
+          record.approvedBy === credit.actor &&
+          record.approvedAt === credit.at &&
+          record.minutes === credit.after.minutes &&
+          record.approvedBy !== record.userId &&
+          Number.isSafeInteger(record.minutes) &&
+          record.minutes > 0 &&
+          record.minutes <= 1440,
+        'BACKUP',
+        '组织运营工时核定异常',
+      )
+      operations.delete(record.taskId)
+      continue
+    }
     const list = byEvent.get(record.eventId) || []
     list.push(record)
     byEvent.set(record.eventId, list)
   }
+  ensure(!operations.size, 'BACKUP', '缺少已核定的组织运营工时')
   function verify(event) {
     ensure(event.id && !ids.has(event.id), 'BACKUP', '活动编号缺失或重复')
     ids.add(event.id)
@@ -76,7 +197,7 @@ async function inspectBackup(docs, expected) {
   const projects = [state.workspace?.project, state.workspace?.undo?.previous?.project].filter(Boolean)
   for (const p of projects) ensure(restore(p).teamKey === state.teamKey, 'BACKUP', '协作项目团队不符')
   for (const id of docs.keys())
-    if (/^(archive_|project_(?:live|undo|messages|records|audit)_)/.test(id))
+    if (/^(archive_|operations_log_|project_(?:live|undo|messages|records|audit)_)/.test(id))
       ensure(read.has(id), 'BACKUP', '存在主文档未引用的档案或分片')
   const temporary = [...docs.keys()].filter((k) => k.startsWith('temp_')).length
   return {
@@ -86,6 +207,12 @@ async function inspectBackup(docs, expected) {
     credits: records.length,
     minutes: records.reduce((n, r) => n + r.minutes, 0),
     projects: projects.length,
+    ...(stored.organization
+      ? {
+          operationsVersion: stored.organization.version,
+          policyVersion: stored.organization.policyVersion,
+        }
+      : {}),
     checkedDocuments: read.size,
     temporary,
     unreferenced: docs.size - read.size - temporary,
@@ -97,7 +224,7 @@ async function main(deploymentFile) {
     const file = process.argv[2]
     if (!file || file === '--help') {
       console.log(
-        '用法  node check-backup.cjs <可信的全量集合 JSON 或 JSONL 文件>\n仅在本机核对活动、工时、档案、分片和项目。不会连接云端或写入数据库。',
+        '用法  node check-backup.cjs <可信的全量集合 JSON 或 JSONL 文件>\n仅在本机核对管理交接、组织规则、活动、工时、档案、分片和项目。不会连接云端或写入数据库。',
       )
       if (!file) process.exitCode = 2
       return

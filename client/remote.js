@@ -98,4 +98,4 @@ function connect(site, cloud = wx.cloud) {
     },
   }
 }
-module.exports = { connect, present, palette, createForm }
+module.exports = { organization: require('./organization'), connect, present, palette, createForm }

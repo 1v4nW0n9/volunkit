@@ -175,6 +175,8 @@ function render(scroll = false) {
 function run(type, fields = {}, message = '已完成') {
   try {
     const cmd = { type, ...fields }
+    if (view.opsVersion && ['member', 'create', 'review', 'takeover', 'reviewHandoff'].includes(type))
+      cmd.opsVersion = view.opsVersion
     if (!['apply', 'member', 'read', 'create', 'report'].includes(type)) cmd.eventId = selected
     if (cmd.eventId && current?.own && type !== 'projectExport') cmd.ownerVersion = current.ownerVersion
     const reply = session.call(cmd)
@@ -416,7 +418,7 @@ function perform(action, id) {
         send('close', {}, '活动已结束'),
       )
     default:
-      return forms.enter(action, e, id, send)
+      return forms.enter(action, e, id, send, view.publication)
   }
 }
 

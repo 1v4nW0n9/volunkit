@@ -1,0 +1,21 @@
+.account, .code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.code {
+  max-height: 300rpx;
+  overflow: auto;
+  margin-top: 10rpx;
+  padding: 16rpx;
+  font-size: 24rpx;
+  background: #f7f9f6;
+  color: #33443f;
+}
+.checks label {
+  display: block;
+  padding: 10rpx 0;
+}
+.tabs button {
+  padding-left: 14rpx;
+  padding-right: 14rpx;
+}

@@ -13,6 +13,7 @@
     <view class="muted gap">{{event.when}}</view>
     <view class="muted">{{event.location}}</view>
     <view class="copy space" wx:if="{{event.note}}">{{event.note}}</view>
+    <view class="sub gap" wx:if="{{event.approvalReason}}">内部发布 · {{event.approvalReason}}</view>
     <view class="warning" wx:if="{{event.feedback}}">{{event.feedback}}</view>
     <view wx:if="{{event.paperRoster}}" class="sub gap">纸质接续 · {{event.paperRoster.at}} · {{event.paperRoster.reason}}</view>
     <view wx:if="{{event.paperStart}}" class="sub gap">实际开场 {{event.began}} · 补录于 {{event.paperStart.at}} · {{event.paperStart.reason}}</view>

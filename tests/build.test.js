@@ -807,3 +807,148 @@ test('compiled mini program pages show independent event, directory, inbox and s
   assert.match(detail.render().text, /第21场/)
   assert.ok(!mini.dialogs.includes('提示'))
 })
+test('编译后的小程序从首次建队到任免、发布规则和交接都只使用当前账号', async () => {
+  const { cloud: simulate, who } = require('./cloud-simulator')
+  const db = simulate([], { bootstrap: who('jia'), adminIds: [] })
+  let actor = 'jia'
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init() {},
+    async callFunction({ data }) {
+      return { result: await db.send(actor, data.type, copy(data)) }
+    },
+  })
+  const home = await mini.open('home')
+  home.tap('tab', { key: 'profile' })
+  assert.match(home.render().text, /组织运营 · 初始化/)
+  home.tap('operations')
+  assert.equal(mini.urls.at(-1), '/pages/operations/index')
+  const p = await mini.open('operations')
+  await p.tap('initialize')
+  assert.match(p.render().text, /首次建队登记/)
+  await p.tap('register', {}, { value: { name: '甲', roles: ['owner'] } })
+  assert.doesNotMatch(p.render().text, /首次建队登记/)
+  await p.tap('tab', { id: 'terms' })
+  p.tap('importPanel')
+  assert.match(p.render().text, /核验依据编号/)
+  p.tap('certificate', { index: 0 }, { value: true })
+  p.tap('expiry', { index: 0 }, { value: '2090-12-01' })
+  await p.tap('verified', {}, { value: { name: '丁', userId: who('ding'), basis: '岗位培训册 12' } })
+  const d = (await db.ok('ding', 'view')).view.me
+  assert.equal(d.qualifications.trained, Date.parse('2090-12-01T23:59:59+08:00'))
+  assert.equal(d.admin, false)
+  await db.ok('yi', 'apply', { name: '乙' })
+  const members = await mini.open('members')
+  const target = { id: who('yi') }
+  members.tap('select', target)
+  await members.tap('update', { status: 'active' })
+  members.tap('select', target)
+  assert.match(members.render().text, /任命业务管理员/)
+  mini.confirmations.push(true, false)
+  await members.tap('manage', { action: 'opsAppoint' })
+  assert.equal((await db.ok('yi', 'view')).view.me.admin, false)
+  await members.tap('manage', { action: 'opsAppoint' })
+  assert.match(mini.prompts.at(-1), new RegExp(who('yi')))
+  assert.equal((await db.ok('yi', 'view')).view.me.admin, true)
+  members.tap('select', target)
+  await members.tap('update', { status: 'suspended' })
+  assert.match(mini.prompts.at(-1), /撤销.*管理任职/)
+  await p.tap('refresh')
+  await p.tap('tab', { id: 'policy' })
+  p.tap('editPost', { index: 1 })
+  assert.match(p.render().text, /任职方式/)
+  p.tap('mode', { key: 'mode', index: 1 }, { value: '2' })
+  await p.tap('previewPolicy')
+  assert.match(p.render().text, /有效业务管理员 2/)
+  await p.tap('savePolicy')
+  assert.equal(p.page.data.org.policyVersion, 2)
+  const compose = await mini.open('compose')
+  compose.tap('template', {}, { value: '1' })
+  assert.match(compose.render().text, /业务管理员.*免审.*发布招募/)
+  compose.tap('date', {}, { value: '2090-08-11' })
+  await compose.tap(
+    'submit',
+    {},
+    { value: { title: '巡护', location: '北门', minimum: '2', minutes: '90' } },
+  )
+  const event = await mini.open('event', { id: mini.urls.at(-1).split('=')[1] })
+  assert.match(event.render().text, /按当时规则免审/)
+  const { eventId } = await db.ok('jia', 'create', {
+    title: '待审批的亲子导赏',
+    location: '林间小路',
+    start: '2090-10-12 10:00',
+    opsVersion: p.page.data.org.version,
+    templateId: 'family_tour',
+    templateVersion: 1,
+  })
+  actor = 'yi'
+  const stale = await mini.open('event', { id: eventId })
+  assert.match(stale.render().text, /通过并发布/)
+  actor = 'jia'
+  await members.tap('refresh')
+  members.tap('select', target)
+  await members.tap('manage', { action: 'opsRevoke' })
+  actor = 'yi'
+  await stale.tap('review', { result: 'yes' })
+  assert.match(stale.render().text, /有效的复核岗位/)
+  assert.equal(stale.page.data.event, null)
+  actor = 'jia'
+  members.tap('select', target)
+  await members.tap('manage', { action: 'opsOffer' })
+  actor = 'yi'
+  const receiver = await mini.open('operations')
+  assert.match(receiver.render().text, /核对并接收/)
+  await receiver.tap('transfer', { type: 'opsAccept' })
+  assert.equal(receiver.page.data.org.me.superAdmin, true)
+  await receiver.tap('tab', { id: 'log' })
+  assert.match(receiver.render().text, /接收移交.*变更前.*变更后/)
+  actor = 'jia'
+  await p.tap('refresh')
+  assert.equal(p.page.data.org.me.admin, false)
+  assert.equal(p.page.data.edit, null)
+  assert.doesNotMatch(p.render().text, /发布规则|选择成员任免/)
+})
+
+test('编译后的组织运营页面按资质申请岗位，分派、接单和独立核定工时', async () => {
+  const mini = miniRuntime(path.join(local, 'miniprogram'))
+  mini.app.api.select('admin')
+  const p = await mini.open('operations')
+  await p.tap('initialize')
+  await p.tap('tab', { id: 'policy' })
+  p.tap('addPost')
+  const field = (key, value) => p.tap('postField', { index: 3, key }, { value })
+  field('name', '物资维护')
+  field('requires', ['trained'])
+  field('route', '1')
+  field('termDays', '30')
+  field('minimum', '1')
+  await p.tap('previewPolicy')
+  assert.match(p.render().text, /新增物资维护/)
+  await p.tap('savePolicy')
+  mini.app.api.select('member')
+  const member = await mini.open('operations')
+  assert.match(member.render().text, /物资维护.*申请任职/)
+  await member.tap('position', { action: 'opsApply', id: 'duty_1' })
+  assert.match(member.render().text, /撤回申请/)
+  mini.app.api.select('admin')
+  await p.tap('refresh')
+  await p.tap('tab', { id: 'terms' })
+  assert.match(p.render().text, /待我复核 · 1/)
+  await p.tap('decide', { index: 0, accept: 'yes' })
+  const index = p.page.data.org.terms.rows.findIndex((a) => a.position === 'duty_1')
+  mini.answers.push('核点现场物资')
+  await p.tap('assign', { index })
+  mini.app.api.select('member')
+  await member.tap('refresh')
+  await member.tap('tab', { id: 'tasks' })
+  assert.match(member.render().text, /核点现场物资.*接单/)
+  await member.tap('task', { index: 0, type: 'opsStartTask' })
+  mini.answers.push('盘点 8 箱', '45')
+  await member.tap('task', { index: 0, type: 'opsSubmit' })
+  assert.match(member.render().text, /待核定.*45 分钟/)
+  mini.app.api.select('admin')
+  await p.tap('refresh')
+  await p.tap('tab', { id: 'tasks' })
+  assert.match(p.render().text, /核定工作/)
+  await p.tap('task', { index: 0, type: 'opsVerify', decision: 'yes' })
+  assert.equal(mini.app.api.select('member').totalMinutes, 45)
+})

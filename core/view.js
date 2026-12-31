@@ -1,4 +1,6 @@
 const { checkContext, userFor } = require('./engine')
+const { personFor, preview, possibleReviewer } = require('./organization/authority')
+const { summaryFor } = require('./organization/appointments')
 const { copy, localTime, ensure } = require('./validate')
 const r = require('./rules')
 const service = require('./service')
@@ -34,7 +36,7 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
   const { now } = ctx
   const { stage, shift, rules: policy } = event
   const status = r.status(state, event, now)
-  const own = r.hasRole(user, 'owner') && event.ownerId === user.id
+  const own = r.canLead(event, user) && event.ownerId === user.id
   const mine = r.participant(event, user.id)
   const reservation = r.booking(event, user.id)
   const invited = r.hasInvite(event, token)
@@ -47,8 +49,7 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
   const beginReason =
     brief && stage !== 'checkin' ? '' : r.reasonFor(() => r.mayBegin(state, event, ctx))
   const can = {
-    review:
-      user.admin && stage === 'pending' && user.id !== event.ownerId && user.id !== event.creatorId,
+    review: r.canReview(event, user),
     takeover: user.admin && transferable,
     offerHandoff: own && transferable,
     reviewHandoff:
@@ -142,6 +143,19 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
     if (!['scheduled', 'open', 'full', 'closed'].includes(status.opening)) status.opening = 'paused'
   }
   if (brief) return card(dto, shift.participants)
+  if ((own || user.admin || can.review) && event.approval) {
+    const a = event.approval
+    dto.approvalReason = ['admin_exempt', 'position_exempt'].includes(a.reason)
+      ? '发起时担任「' + a.exemptName + '」，按当时规则免审'
+      : a.reason === 'no_review'
+        ? '发起时无需审批'
+        : '由其他「' + a.reviewerName + '」复核'
+    if (
+      stage === 'pending' &&
+      !possibleReviewer(state, ctx, a.reviewer, [event.ownerId, event.creatorId])
+    )
+      dto.approvalReason += ' · 暂无合格复核人，请联系组织负责人'
+  }
   if (can.share) dto.shareToken = shift.invite
   if (showRoster) {
     if (event.paperStart)
@@ -174,7 +188,7 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
     dto.ownerId = event.ownerId
     dto.ownerVersion = event.lastTakeover?.revision || 0
     dto.successors = state.members
-      .filter((person) => r.successor(event, user, person))
+      .filter((person) => r.successor(event, user, personFor(state, person.id, ctx.now)))
       .map(({ id, name }) => ({ id, name }))
   }
   if (can.assign) {
@@ -223,19 +237,53 @@ function project(state, ctx, token, activeOnly = false, screen = undefined) {
     totalMinutes: 0,
     canCreate: r.hasRole(user, 'owner'),
     canWork: user.admin || !!grantFor(state, user, ctx.now)?.enabled,
-    canApply: ['visitor', 'declined'].includes(user.status),
+    canApply:
+      ['visitor', 'declined'].includes(user.status) &&
+      !(state.organization
+        ? user.superAdmin && state.organization.founderPending
+        : ctx.bootstrap === user.id),
     ...(screen ? { paging: {} } : {}),
   }
+  if (
+    user.status === 'active' ||
+    user.admin ||
+    user.superAdmin ||
+    (!state.organization && ctx.bootstrap === user.id) ||
+    ctx.recovery?.to === user.id
+  ) {
+    Object.assign(result, {
+      ...(state.organization ? { opsVersion: state.organization.version } : {}),
+      operationsAvailable: !!state.organization || ctx.bootstrap === user.id,
+      pendingTransfer:
+        state.organization?.offer?.to === user.id && state.organization.offer.expires > ctx.now,
+      canInitialize: !state.organization && ctx.bootstrap === user.id,
+      canRegister: user.superAdmin && state.organization?.founderPending,
+      canRecover: ctx.recovery?.to === user.id,
+    })
+  }
+  if (result.canCreate && (!screen || screen.kind === 'compose'))
+    Object.assign(result, { publication: ctx.config.templates.map((t) => preview(state, ctx, user, t)) })
   if (screen && screen.kind !== 'home') {
     if (screen.kind === 'event') {
       const current = state.events.find((e) => e.id === screen.id)
       if (current && r.canSee(current, user, token))
         result.events = [projectEvent(state, ctx, current, user, token)]
-    } else if (screen.kind === 'members' && user.admin) {
+    } else if (screen.kind === 'members' && (user.admin || user.superAdmin)) {
       const staff = [...state.members].sort(
         (a, b) => Number(b.status === 'applying') - Number(a.status === 'applying'),
       )
-      paginate(result, 'members', staff, screen)
+      paginate(
+        result,
+        'members',
+        staff,
+        screen,
+        state.organization
+          ? (m) => ({
+              ...summaryFor(state, m, ctx.now),
+              projectAuthorized: !!grantFor(state, m, ctx.now)?.enabled,
+            })
+          : undefined,
+      )
     }
     return copy(result)
   }
@@ -266,7 +314,12 @@ function project(state, ctx, token, activeOnly = false, screen = undefined) {
       .map((e) => projectEvent(state, ctx, e, user, token))
     result.records = records.map(recordInfo)
     result.messages = messages.map(messageInfo)
-    if (user.admin) Object.assign(result, { members: state.members })
+    if (user.admin)
+      Object.assign(result, {
+        members: state.organization
+          ? state.members.map((m) => summaryFor(state, m, ctx.now))
+          : state.members,
+      })
   }
   return copy(result)
 }
@@ -280,12 +333,12 @@ function serviceReport(state, ctx) {
     row.title,
     row.template,
     localTime(row.startsAt),
-    localTime(row.checkedAt),
+    localTime(row.kind === 'operations' ? row.acceptedAt : row.checkedAt),
     row.minutes,
     localTime(row.approvedAt),
   ])
   return require('./csv').csv([
-    ['编号', '成员', '活动', '分类', '开场时间', '签到时间', '核定分钟', '核定时间'],
+    ['编号', '成员', '活动', '分类', '开场或分派时间', '签到或接单时间', '核定分钟', '核定时间'],
     ...data,
   ])
 }

@@ -1,7 +1,7 @@
 // The template editor starts with exactly the configured minimum in place.
 // Each subsequent action passes through the real command engine.
 const { execute, emptyState } = require('../core/engine')
-const { demoContext } = require('../demo/local')
+const { demoContext, setupPosts } = require('../demo/local')
 const { localTime } = require('../core/validate')
 const { status } = require('../core/rules')
 
@@ -11,23 +11,30 @@ function trial(config, index) {
   let state = emptyState(config.team.key)
   let serial = 0
   const qualified = {}
-  for (const key of tpl.staff.requires) qualified[key] = null
+  for (const key of Object.keys(config.team.qualifications)) qualified[key] = null
   function person(id, roles = []) {
     return { id, name: '成员 ' + id, status: 'active', roles, qualifications: { ...qualified } }
   }
   state.members = [person('host', ['owner']), person('sender', ['publisher'])]
+  setupPosts(state, config, now, 'host')
   function act(actor, type, fields = {}) {
     const context = demoContext(config, actor, now)
-    state = execute(state, context, { type, requestId: 'trial-id-' + ++serial, ...fields }).state
+    state = execute(state, context, {
+      type,
+      requestId: 'trial-id-' + ++serial,
+      opsVersion: state.organization?.version || 0,
+      ...fields,
+    }).state
   }
   act('host', 'create', {
     templateId: tpl.id,
+    templateVersion: tpl.version,
     title: '模板试算',
     location: '模拟场地',
     start: localTime(now + 86400000),
   })
   const eventId = state.events[0].id
-  if (tpl.publication.review) act('admin', 'review', { eventId, accept: true })
+  if (state.events[0].stage === 'pending') act('admin', 'review', { eventId, accept: true })
   for (let i = 0; i < tpl.staff.minimum; i++) {
     const userId = 'staff' + i
     state.members.push(person(userId))

@@ -9,4 +9,4 @@ function connect(site) {
   return { ...session, call: async (input) => session.call(input) }
 }
 
-module.exports = { connect, present, palette, createForm }
+module.exports = { organization: require('./organization'), connect, present, palette, createForm }

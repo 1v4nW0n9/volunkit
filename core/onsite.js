@@ -2,6 +2,7 @@ const { ensure, text, parseTime, bool } = require('./validate')
 const rules = require('./rules')
 const { nextId, notify, interested, requireOwner, requireAdmin } = require('./event-helpers')
 
+const { personFor } = require('./organization/authority')
 function ownership(state, ctx, cmd, user, event) {
   const ordinary = cmd.type === 'offerHandoff'
   if (ordinary) requireOwner(event, user)
@@ -33,7 +34,7 @@ function ownership(state, ctx, cmd, user, event) {
       '负责人已变化，请刷新后核对',
     )
   }
-  const target = rules.memberOf(state, reviewing ? proposal.to : cmd.userId)
+  const target = personFor(state, reviewing ? proposal.to : cmd.userId, ctx.now)
   ensure(
     rules.successor(event, user, target),
     'OWNER',

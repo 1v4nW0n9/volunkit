@@ -1,4 +1,5 @@
 const { pageBase, ask } = require('../../ui')
+const { changeManager } = require('../../management')
 const app = getApp()
 
 Page({
@@ -14,7 +15,8 @@ Page({
     if (result) wx.pageScrollTo({ scrollTop: 0, duration: 0 })
   },
   onView(view) {
-    if (!view.me.admin) return this.setData({ error: '需要管理权限' })
+    if (!view.me.admin && !view.me.superAdmin)
+      return this.setData({ selected: null, error: '需要管理权限' })
     this.setData({ selected: null })
   },
   select(event) {
@@ -23,7 +25,7 @@ Page({
     const roles = ['owner', 'publisher'].map((key) => ({
       key,
       label: this.data.team.terms[key],
-      checked: selected.roles.includes(key),
+      checked: (selected.appointed || selected.roles).includes(key),
     }))
     const certs = Object.entries(this.data.team.qualifications).map(([key, label]) => {
       const until = selected.qualifications[key]
@@ -47,9 +49,29 @@ Page({
         : '',
     })
   },
+  manage(event) {
+    return changeManager(
+      this,
+      this.data.view.opsVersion,
+      this.data.selected,
+      event.currentTarget.dataset.action,
+    )
+  },
+  operations() {
+    wx.navigateTo({ url: '/pages/operations/index' })
+  },
   async update(event) {
     const { selected, roles, certs } = this.data
     const { status } = event.currentTarget.dataset
+    const opsVersion = this.data.view.opsVersion
+    if (status !== 'active' && selected.manager) {
+      return app.error(
+        this,
+        selected.superAdmin
+          ? '请先由超级管理员完成移交，再暂停成员资格。'
+          : '请先由超级管理员撤销该成员的管理任职，再暂停成员资格。',
+      )
+    }
     if (
       !(await ask(
         '确认变更',
@@ -65,6 +87,7 @@ Page({
       this,
       {
         type: 'member',
+        ...(opsVersion ? { opsVersion } : {}),
         userId: selected.id,
         status,
         roles: roles.filter((r) => r.checked).map((r) => r.key),

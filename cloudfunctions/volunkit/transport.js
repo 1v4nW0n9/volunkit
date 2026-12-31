@@ -26,7 +26,17 @@ async function batches(count, work) {
   }
   return values
 }
-function files({ db, appId, actorId, admin, clock, load, diagnose }) {
+function files({
+  db,
+  appId,
+  actorId,
+  admin,
+  authorityVersion = 0,
+  activePositions = '',
+  clock,
+  load,
+  diagnose,
+}) {
   const doc = (channel, index) => ref(db, 'temp_' + actorId + '_' + channel + '_' + index)
   const owner = (channel, id) => ({ kind: 'volunkit-file-1', appId, actorId, channel, session: id })
   const put = (channel, id, index, value) =>
@@ -35,6 +45,8 @@ function files({ db, appId, actorId, admin, clock, load, diagnose }) {
         ...owner(channel, id),
         index,
         admin,
+        authorityVersion,
+        activePositions,
         expires: clock() + TTL,
         ...value,
       },
@@ -45,6 +57,9 @@ function files({ db, appId, actorId, admin, clock, load, diagnose }) {
       !data ||
       data.index !== index ||
       data.admin !== admin ||
+      (data.authorityVersion ?? 0) !== authorityVersion ||
+      // A qualification or term may lapse without any database write.
+      (data.activePositions ?? '') !== activePositions ||
       !(data.expires > clock()) ||
       !Object.entries(owner(channel, id)).every(([k, v]) => data[k] === v)
     )

@@ -246,7 +246,8 @@ function describe(m, team) {
     visitor: '访客',
   }
   const roles = m.roles.map((key) => team.terms[key])
-  if (m.admin) roles.push(team.terms.admin)
+  if (m.superAdmin) roles.push('超级管理员')
+  else if (m.admin) roles.push(team.terms.admin)
   return {
     ...m,
     roleLabel: roles.join(' · ') || (m.status === 'active' ? team.terms.member : labels[m.status]),

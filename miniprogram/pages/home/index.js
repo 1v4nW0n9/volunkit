@@ -52,6 +52,9 @@ Page({
   create() {
     wx.navigateTo({ url: '/pages/compose/index' })
   },
+  operations() {
+    wx.navigateTo({ url: '/pages/operations/index' })
+  },
   members() {
     wx.navigateTo({ url: '/pages/members/index' })
   },
