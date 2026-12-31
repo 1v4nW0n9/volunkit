@@ -1,5 +1,5 @@
-const { pageBase } = require('../../ui')
-const { createForm } = require('../../client')
+const { pageBase, ask } = require('../../ui')
+const { createForm, formWarning } = require('../../client')
 const app = getApp()
 
 Page({
@@ -20,7 +20,16 @@ Page({
       )
       return this.setData({ publication: publication || { allowed: false, message: '请更新模板版本' } })
     }
-    if (this.data.original) return
+    if (this.data.original) {
+      const again = view.events.find((e) => e.id === this.eventId && e.can.resubmit)
+      if (
+        !again ||
+        this.data.original.reviewVersion !== again.reviewVersion ||
+        this.data.original.ownerVersion !== again.ownerVersion
+      )
+        return this.setData({ original: null, error: '申请已变化，请刷新后核对' })
+      return
+    }
     const event = view.events.find((e) => e.id === this.eventId && e.can.resubmit)
     if (!event) return this.setData({ error: '没有待修改的活动申请' })
     this.setData({ original: event, date: event.date, time: event.start.slice(11) })
@@ -38,11 +47,22 @@ Page({
   async submit(event) {
     const { editing, template, date, time } = this.data
     const form = createForm(editing ? null : template, { ...event.detail.value, date, time })
+    const { view, publication, original } = this.data
+    const limit = editing ? original.leadLimit : publication.leadLimit
+    let warning
+    try {
+      warning = formWarning(limit, form.start, editing ? original.minutes : form.overrides.minutes)
+    } catch (error) {
+      return app.error(this, error.message)
+    }
+    if (warning && !(await ask('请安排续任或交接', warning, '继续提交'))) return
+    if (view !== this.data.view) return app.error(this, '页面已变化，请重新核对')
     const request = editing
       ? {
           type: 'resubmit',
           eventId: this.eventId,
-          ownerVersion: this.data.original.ownerVersion,
+          ownerVersion: original.ownerVersion,
+          reviewVersion: original.reviewVersion,
           ...form,
         }
       : { type: 'create', ...form }

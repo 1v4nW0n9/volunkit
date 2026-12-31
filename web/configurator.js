@@ -304,11 +304,25 @@ function loadPolicy() {
       const data = JSON.parse(new FormData(event.currentTarget).get('source'))
       const local = ops.policyFromConfig(draft)
       const next = ops.importDraft(draft, local, data)
-      draft = validateConfig(ops.applyToConfig(draft, next))
-      position = 0
-      dialog.close()
-      render()
-      toast('已载入草案，请核对岗位与模板')
+      const proposed = validateConfig(ops.applyToConfig(draft, next))
+      const impact = ops.policyImpact(draft, local, next)
+      const { risks } = ops.comparison(draft, local, next, impact)
+      function loadDraft() {
+        draft = proposed
+        position = 0
+        dialog.close()
+        render()
+        toast('已载入草案，请核对岗位与模板')
+      }
+      if (risks.length)
+        return confirm(
+          '核对审批和任职变更',
+          risks.join('。') + '。只修改本地草案。',
+          '确认载入',
+          loadDraft,
+          true,
+        )
+      loadDraft()
     } catch (e) {
       error(e.code ? e.message : '请提供有效的 JSON 文件')
     }

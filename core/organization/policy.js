@@ -198,14 +198,26 @@ function validatePolicy(config, p) {
 // New or upgraded templates require the steward to confirm a binding.
 function editingPolicy(config, p) {
   const draft = copy(p)
-  draft.templates = config.templates.map(
-    (t) =>
-      p.templates.find((b) => b.id === t.id && b.version === t.version) || {
-        id: t.id,
-        version: t.version,
-        ...publication({ mode: 'inherit' }),
-      },
-  )
+  draft.templates = config.templates.map((t) => {
+    const old = p.templates.find((b) => b.id === t.id)
+    if (old?.version === t.version) return old
+    const proposed = binding(t)
+    const resolved = (b) => (b.mode === 'inherit' ? p.defaultMode : b.mode)
+    const current = old || proposed
+    const strictest =
+      MODES[
+        Math.max(
+          MODES.indexOf(p.minimum),
+          MODES.indexOf(resolved(current)),
+          MODES.indexOf(resolved(proposed)),
+        )
+      ]
+    return {
+      ...current,
+      version: t.version,
+      mode: resolved(current) === strictest ? current.mode : strictest,
+    }
+  })
   return copy(draft)
 }
 function effective(policy, t) {

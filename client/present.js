@@ -38,6 +38,7 @@ function badge(e, terms) {
     }[e.stage]
   if (e.myBooking) return '已预约'
   if (e.myParticipation) return e.myParticipation.status === 'pending' ? '报名待审' : '已报名'
+  if (e.status.paused) return '暂停新增'
   if (e.urgent) return '紧急补招'
   if (e.can.confirm) return '待你确认'
   if (!e.status.live) return '报名截止'

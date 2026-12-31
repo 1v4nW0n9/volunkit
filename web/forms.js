@@ -1,4 +1,6 @@
 const { html, button, modal, site, dialog, error } = require('./base')
+const { formWarning } = require('../core/coverage')
+const { qualificationDeadline } = require('../client/submission')
 const { createForm } = require('../client/present')
 const { localTime } = require('../core/validate')
 const { templates, team } = site.config
@@ -42,6 +44,7 @@ function compose(editing, run, publication) {
     ${field('location', '集合地点', e.location, 'text', html`maxlength="64"`)}
     ${field('date', '活动日期', e.date || next, 'date', '', false)}${field('time', '开始时间（北京时间）', e.start ? e.start.slice(11) : '09:30', 'time', '', false)}
     <div id="parameters" class="fields full"></div>
+    <div id="coverage" class="warning full" aria-live="polite" hidden></div>
     <label class="field full">活动说明<textarea name="note" rows="3" maxlength="500" placeholder="请介绍活动安排与注意事项">${e.note}</textarea></label>
     ${note('创建后将保存本场规则，后续修改模板不会影响本场。')}
   `,
@@ -50,7 +53,21 @@ function compose(editing, run, publication) {
       run(editing ? 'resubmit' : 'create', createForm(tpl, v), editing ? '已重新提交' : '活动已创建'),
     true,
   )
-  if (editing) return
+  const formNode = dialog.querySelector('form')
+  function dates() {
+    const warn = dialog.querySelector('#coverage')
+    const v = Object.fromEntries(new FormData(formNode))
+    const limit = editing
+      ? e.leadLimit
+      : publication.find((b) => b.id === tpl.id && b.version === tpl.version)?.leadLimit
+    warn.textContent =
+      v.date && v.time
+        ? formWarning(limit, v.date + ' ' + v.time, editing ? e.minutes : Number(v.minutes))
+        : ''
+    warn.hidden = !warn.textContent
+  }
+  formNode.addEventListener('input', dates)
+  if (editing) return dates()
   const picker = dialog.querySelector('[name="template"]')
   function parameters() {
     tpl = templates.find((t) => t.id === picker.value)
@@ -68,6 +85,7 @@ function compose(editing, run, publication) {
     dialog
       .querySelector('#parameters')
       .insertAdjacentHTML('beforeend', note(decision?.message || '请核对模板版本'))
+    dates()
   }
   picker.onchange = parameters
   parameters()
@@ -131,7 +149,7 @@ function member(m, run) {
       for (const key of Object.keys(team.qualifications)) {
         if (!values['qual-' + key]) continue
         const date = values['until-' + key]
-        qualifications[key] = date ? Date.parse(date + 'T23:59:59+08:00') : null
+        qualifications[key] = qualificationDeadline(m.qualifications[key], date)
       }
       run(
         'member',
@@ -213,6 +231,7 @@ function enter(type, e, id, run, publication) {
         type === 'offerHandoff' ? '申请交接' : '应急接管',
         html`<label class="field full">接任负责人<select name="userId" required><option value="">请选择成员</option>${e.successors.map((p) => html`<option value="${p.id}">${p.name}</option>`)}</select></label>
         ${field('reason', '移交原因', '', 'text', html`maxlength="120"`)}
+        ${e.handoff && note('将结束现有交接申请并通知双方。')}
         ${note('原邀请或签到码失效，按本场规则重新开放或开码。已有预约和出勤保留，操作将留痕。')}`,
         type === 'offerHandoff' ? '提交审批' : '确认移交',
         (v) =>

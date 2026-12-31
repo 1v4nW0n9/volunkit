@@ -18,6 +18,16 @@ function notify(state, ctx, to, event, message) {
   })
 }
 
+// A new opening must not reuse acknowledgements from a previous round.
+function resetOpening(state, ctx, event, reason) {
+  const shift = event.shift
+  if (shift.confirmations.length) {
+    shift.previousOpenings ??= []
+    shift.previousOpenings.push({ at: ctx.now, reason, confirmations: shift.confirmations })
+    shift.confirmations = []
+  }
+  shift.openingVersion = state.revision + 1
+}
 function interested(event) {
   const { participants, bookings } = event.shift
   return new Set([
@@ -44,8 +54,30 @@ function requireOwner(event, person) {
 function operatorLabel(state, id) {
   return rules.memberOf(state, id).name || '管理员（标识尾号 ' + id.slice(-6) + '）'
 }
+const handoffReasons = {
+  rejected: '审批未通过',
+  replaced: '负责人重新提出申请',
+  emergency: '已办理应急接管',
+  stage_changed: '活动进度已变化',
+}
+function proposalVersion(event) {
+  const history = event.endedHandoffs || []
+  return event.handoff?.version ?? history[history.length - 1]?.endedVersion ?? 0
+}
 function handoffRow(state, item) {
   const name = operatorLabel(state, item.from) + ' → ' + operatorLabel(state, item.to)
+  if (item.result)
+    return {
+      name,
+      kind: '交接申请结束',
+      detail: [
+        '申请于 ' + localTime(item.at),
+        localTime(item.endedAt),
+        handoffReasons[item.result],
+        '经办人 ' + operatorLabel(state, item.by),
+        item.reason,
+      ].join(' · '),
+    }
   const kind = item.kind === 'routine' ? '常规交接' : '应急接管'
   const detail = [
     item.requestedAt && '申请于 ' + localTime(item.requestedAt),
@@ -58,4 +90,15 @@ function handoffRow(state, item) {
   return { name, kind, detail }
 }
 
-module.exports = { nextId, notify, interested, requireOwner, requireAdmin, operatorLabel, handoffRow }
+module.exports = {
+  resetOpening,
+  nextId,
+  notify,
+  interested,
+  requireOwner,
+  requireAdmin,
+  operatorLabel,
+  handoffRow,
+  handoffReasons,
+  proposalVersion,
+}

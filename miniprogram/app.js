@@ -1,12 +1,15 @@
 const site = require('./site')
-const { connect, present, palette } = require('./client')
+const { connect, present, palette, needsOpsVersion } = require('./client')
 const team = site.config.team
-const versionedForms = ['member', 'create', 'review', 'takeover', 'reviewHandoff']
 
 function blockStaleForm(page, cmd, code) {
   if (cmd.type === 'view') return true
-  if (!versionedForms.includes(cmd.type) || !['FORBIDDEN', 'STALE'].includes(code)) return false
-  page.setData({ view: null, event: null, selected: null })
+  if (
+    code !== 'STALE' &&
+    !(needsOpsVersion(cmd.type) && ['FORBIDDEN', 'OWNER', 'NOT_FOUND'].includes(code))
+  )
+    return false
+  page.setData({ view: null, event: null, selected: null, original: null })
   return true
 }
 
@@ -27,7 +30,7 @@ App({
     if (page.sending) return null
     page.sending = true
     page.setData({ busy: true })
-    if (page.data.view?.opsVersion && versionedForms.includes(cmd.type))
+    if (page.data.view?.opsVersion && needsOpsVersion(cmd.type))
       cmd = { opsVersion: page.data.view.opsVersion, ...cmd }
     if (
       page.screen &&

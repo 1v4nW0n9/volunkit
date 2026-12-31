@@ -33,7 +33,7 @@ function team(config = defaults(), initial = emptyState(config.team.key)) {
       type,
       ...(!readOnly(type) ? { requestId: 'team-request-' + ++seq } : {}),
       ...((type.startsWith('ops') && !readOnly(type)) ||
-      ['opsPreview', 'create', 'review', 'member', 'takeover', 'reviewHandoff'].includes(type)
+      ['opsPreview', 'create', 'review', 'member', 'takeover', 'reviewHandoff', 'grant'].includes(type)
         ? { opsVersion: state.organization?.version || 0 }
         : {}),
       ...fields,
@@ -41,6 +41,12 @@ function team(config = defaults(), initial = emptyState(config.team.key)) {
     const response = request(state, { ...ctx(actor), ...extra }, cmd)
     state = response.state
     return response.reply
+  }
+  function decision({ userId, position }, accept = true) {
+    const row = state.organization.applications.find(
+      (a) => a.userId === userId && a.position === position,
+    )
+    return { userId, position, accept, confirmed: true, applicationId: row.id }
   }
   function reject(actor, type, fields, code = 'FORBIDDEN', extra) {
     const before = copy(state)
@@ -68,13 +74,17 @@ function team(config = defaults(), initial = emptyState(config.team.key)) {
   }
   return {
     send,
+    decision,
     reject,
     create,
     apply,
     config,
     view: (id) => send(id, 'view').view,
     policy: () => copy(state.organization.policy),
-    update: (policy) => send('jia', 'opsPolicy', { policy, confirmed: true }),
+    update: (policy) => {
+      const { confirmChanges } = send('jia', 'opsPreview', { policy }).impact
+      return send('jia', 'opsPolicy', { policy, confirmed: true, confirmChanges })
+    },
     tick: (ms) => {
       now += ms
     },
@@ -254,8 +264,8 @@ test('普通岗位开放认领仍限制资质、人数和管理员自办，申�
   const admin = appoint('yi', 'publisher')
   t.send('yi', 'opsApply', admin)
   assert.equal(t.view('yi').me.roles.length, 0)
-  t.reject('yi', 'opsDecide', { ...admin, accept: true })
-  t.send('jia', 'opsDecide', { ...admin, accept: true })
+  t.reject('yi', 'opsDecide', t.decision(admin))
+  t.send('jia', 'opsDecide', t.decision(admin))
   assert.deepEqual(t.view('yi').me.roles, ['publisher'])
   t.reject(
     'jia',
@@ -286,8 +296,8 @@ test('自定义岗位只获得指定模板的发起、任职复核与发布复�
   const applicant = appoint('bing', 'lecturer')
   t.send('bing', 'opsApply', applicant)
   assert.equal(t.send('yi', 'opsView').organization.applications.total, 0)
-  t.reject('yi', 'opsDecide', { ...applicant, accept: true })
-  t.send('ding', 'opsDecide', { ...applicant, accept: true })
+  t.reject('yi', 'opsDecide', t.decision(applicant))
+  t.send('ding', 'opsDecide', t.decision(applicant))
   const lecture = t.create('bing', 2)
   const parent = t.create('bing', 0)
   assert.equal(t.view('ding').me.admin, false)
@@ -365,9 +375,16 @@ test('调整岗位要求先只读预览，新版本模板须核对，旧模板�
   assert.throws(() => t.create('bing'), { code: 'TEMPLATE' })
   const org = t.send('jia', 'opsView').organization
   assert.equal(org.rebind, true)
-  assert.equal(org.policy.templates[0].mode, 'inherit')
+  assert.equal(org.policy.templates[0].mode, 'independent')
   org.policy.templates[0].mode = 'none'
-  t.update(org.policy)
+  const { impact } = t.send('jia', 'opsPreview', { policy: org.policy })
+  assert.equal(impact.confirmChanges.length, 1)
+  t.reject('jia', 'opsPolicy', { policy: org.policy, confirmed: true }, 'CONFIRM')
+  t.send('jia', 'opsPolicy', {
+    policy: org.policy,
+    confirmed: true,
+    confirmChanges: impact.confirmChanges,
+  })
   assert.equal(t.create('bing').stage, 'published')
   const original = t.state().events.find((e) => e.id === event.id)
   assert.equal(original.stage, 'pending')
@@ -433,7 +450,7 @@ test('续任保留原任期剩余时间，不可连续延长、替自己审批�
   const sender = appoint('bing', 'publisher')
   t.send('jia', 'opsAppoint', admin)
   t.send('bing', 'opsApply', sender)
-  t.send('yi', 'opsDecide', { ...sender, accept: true })
+  t.send('yi', 'opsDecide', t.decision(sender))
   t.reject('jia', 'opsRenew', admin, 'STAGE')
   t.tick(21 * 86400000)
   t.reject('yi', 'opsRenew', admin)
@@ -445,14 +462,14 @@ test('续任保留原任期剩余时间，不可连续延长、替自己审批�
   t.reject('yi', 'opsRenew', sender)
   t.send('bing', 'opsApply', { ...sender, renew: true })
   t.tick(2 * 86400000)
-  t.reject('yi', 'opsDecide', { ...sender, accept: true }, 'INELIGIBLE')
+  t.reject('yi', 'opsDecide', t.decision(sender), 'INELIGIBLE')
   t.send('yi', 'member', {
     userId: 'bing',
     status: 'active',
     roles: ['publisher'],
     qualifications: { trained: null },
   })
-  t.send('yi', 'opsDecide', { ...sender, accept: true })
+  t.send('yi', 'opsDecide', t.decision(sender))
   assert.equal(
     t.state().organization.appointments.find((a) => a.userId === 'bing').until,
     NOW + 60 * 86400000,
@@ -502,7 +519,7 @@ test('提前申请入队不妨碍首次建队，首任也不能绕过组织指�
   t.send('jia', 'member', { userId: 'yi', status: 'active', roles: [], qualifications: {} })
   t.send('jia', 'opsAppoint', appoint('yi'))
   t.send('jia', 'opsApply', appoint('jia', 'owner'))
-  t.send('yi', 'opsDecide', { ...appoint('jia', 'owner'), accept: true })
+  t.send('yi', 'opsDecide', t.decision(appoint('jia', 'owner')))
   assert.equal(t.view('jia').canCreate, true)
 })
 test('日常管理所需资质到期只暂停履职，管理人仍可安排他人值守且不能自证', () => {
@@ -568,7 +585,14 @@ test('活动交接不消除发起人的回避义务，改为无需审批也不�
     reason: '领队换班',
   })
   for (const id of ['jia', 'bing']) t.reject(id, 'review', { eventId: e.id, accept: true })
-  t.send('yi', 'review', { eventId: e.id, accept: false, reason: '补充地点' })
+  const freshReview = () => t.view('yi').events.find((row) => row.id === e.id).reviewVersion
+  const initialVersion = freshReview()
+  t.send('yi', 'review', {
+    eventId: e.id,
+    accept: false,
+    reason: '补充地点',
+    reviewVersion: initialVersion,
+  })
   const p = t.policy()
   p.templates[0].mode = 'none'
   t.update(p)
@@ -576,12 +600,477 @@ test('活动交接不消除发起人的回避义务，改为无需审批也不�
   t.send('bing', 'resubmit', {
     eventId: e.id,
     ownerVersion: event.lastTakeover.revision,
+    reviewVersion: event.reviewVersion,
     title: e.title,
     start: localTime(e.startsAt),
     location: '东门',
   })
   assert.equal(t.state().events[0].stage, 'pending')
   t.reject('jia', 'review', { eventId: e.id, accept: true })
-  t.send('yi', 'review', { eventId: e.id, accept: true })
+  t.reject('yi', 'review', { eventId: e.id, accept: true, reviewVersion: initialVersion }, 'STALE')
+  t.send('yi', 'review', { eventId: e.id, accept: true, reviewVersion: freshReview() })
   assert.equal(t.state().events[0].stage, 'published')
+})
+
+test('交回原发起人后，本轮重提人仍回避，缺口、旧表单与实际审批保持一致', () => {
+  const t = trio()
+  t.send('jia', 'opsAppoint', appoint('bing'))
+  const e = t.create('jia')
+  const move = (previous, userId, ownerVersion) =>
+    t.send('yi', 'takeover', { eventId: e.id, previous, userId, ownerVersion, reason: '志愿者临时换班' })
+  const row = (actor) => t.view(actor).events.find((x) => x.id === e.id)
+  const initial = { eventId: e.id, reviewVersion: row('bing').reviewVersion, accept: true }
+  move('jia', 'bing', 0)
+  const revision = row('yi').reviewVersion
+  t.reject('yi', 'review', initial, 'STALE')
+  t.send('yi', 'review', { eventId: e.id, reviewVersion: revision, accept: false, reason: '核对集合点' })
+  t.send('bing', 'resubmit', {
+    eventId: e.id,
+    ownerVersion: row('bing').ownerVersion,
+    reviewVersion: revision,
+    title: e.title,
+    start: localTime(e.startsAt),
+    location: '新集合点',
+  })
+  move('bing', 'jia', row('bing').ownerVersion)
+  const latest = { ...initial, reviewVersion: row('yi').reviewVersion }
+  for (const id of ['bing', 'jia']) {
+    assert.equal(row(id).can.review, false)
+    t.reject(id, 'review', initial)
+    t.reject(id, 'review', latest)
+  }
+  assert.equal(row('yi').submission.by, '丙')
+  assert.equal(row('yi').submission.earlier[0].feedback, '核对集合点')
+  assert.equal(row('yi').submission.earlier[0].location, e.location)
+  t.send('jia', 'opsRevoke', appoint('yi'))
+  assert.match(row('jia').approvalReason, /暂无合格复核人/)
+  const { impact } = t.send('jia', 'opsPreview', { policy: t.policy() })
+  assert.ok(impact.warnings.some((w) => w.includes('现有 1 场')))
+  t.send('jia', 'opsAppoint', appoint('yi'))
+  t.send('yi', 'review', latest)
+  const result = t.state().events[0]
+  assert.deepEqual(
+    [result.creatorId, result.ownerId, result.submittedBy, result.lastReview.by],
+    ['jia', 'jia', 'bing', 'yi'],
+  )
+  assert.equal(result.returnedSubmissions[0].lastReview.by, 'yi')
+  assert.equal(result.stage, 'published')
+})
+test('不换负责人时，旧的通过、退回、编辑表单仍不能用于下一轮，其他活动变更不影响本场', () => {
+  const t = trio()
+  const e = t.create('bing')
+  const previous = { eventId: e.id, reviewVersion: 0, accept: false, reason: '请补充地点' }
+  const edit = {
+    eventId: e.id,
+    title: e.title,
+    start: localTime(e.startsAt),
+    location: '乙区',
+    reviewVersion: 0,
+  }
+  const v = t.state().organization.version
+  t.send('yi', 'review', previous)
+  t.send('bing', 'resubmit', edit)
+  const next = t.state().events[0].reviewVersion
+  assert.equal(t.state().organization.version, v)
+  for (const accept of [false, true]) t.reject('yi', 'review', { ...previous, accept }, 'STALE')
+  t.reject('yi', 'review', { eventId: e.id, accept: true }, 'STALE')
+  t.send('yi', 'review', { ...previous, reviewVersion: next })
+  t.reject('bing', 'resubmit', edit, 'STALE')
+  const { reviewVersion, ...withoutVersion } = edit
+  assert.equal(reviewVersion, 0)
+  t.reject('bing', 'resubmit', withoutVersion, 'STALE')
+  t.send('bing', 'resubmit', { ...edit, location: '丙区', reviewVersion: next })
+  const current = t.state().events[0]
+  t.create('jia')
+  t.send('yi', 'review', { eventId: e.id, reviewVersion: current.reviewVersion, accept: true })
+  const last = t.state().events.find((x) => x.id === e.id)
+  assert.equal(last.stage, 'published')
+  assert.deepEqual(
+    last.returnedSubmissions.map((r) => r.location),
+    [e.location, '乙区'],
+  )
+})
+test('任期截止当刻停权，资质有效至截止毫秒。相同权限的其他岗位不能替代本场岗位', () => {
+  const day = 86400000
+  for (const term of [true, false]) {
+    const t = trio()
+    const p = t.policy()
+    p.positions.push({
+      ...newPosition('host', '带队员', ['owner']),
+      termDays: term ? 1 : 0,
+      requires: term ? [] : ['trained'],
+    })
+    p.templates[0].initiator = 'host'
+    t.update(p)
+    if (!term)
+      t.send('yi', 'member', {
+        userId: 'bing',
+        roles: ['owner'],
+        status: 'active',
+        qualifications: { trained: NOW + day },
+      })
+    t.send('yi', 'opsAppoint', appoint('bing', 'host'))
+    const offer = t.view('bing').publication[0]
+    assert.equal(offer.leadLimit.at, NOW + day)
+    assert.equal(offer.leadLimit.term, term)
+    const e = t.create('bing', 0, { start: localTime(NOW + 3 * day) })
+    const actor = (id) => t.view(id).events.find((r) => r.id === e.id)
+    assert.match(actor('bing').leadWarning, /无法覆盖/)
+    assert.equal(actor('yi').leadLimit, undefined)
+    t.tick(day)
+    assert.equal(actor('yi').can.approve, !term)
+    if (!term) t.tick(1)
+    assert.ok(t.view('bing').me.roles.includes('owner'))
+    assert.equal(actor('yi').can.review, true)
+    assert.equal(actor('yi').can.approve, false)
+    assert.match(actor('yi').approvalBlocked, /负责人/)
+    t.reject('yi', 'review', { eventId: e.id, accept: true }, 'OWNER')
+    assert.equal(actor('yi').stage, 'pending')
+    const fork = team(t.config, copy(t.state()))
+    fork.tick(day + 1)
+    fork.send('yi', 'review', { eventId: e.id, accept: false, reason: '请安排移交' })
+    assert.equal(fork.state().events[0].stage, 'returned')
+    if (term) t.send('yi', 'opsAppoint', appoint('bing', 'host'))
+    else {
+      t.apply('ding', '丁', [], 'jia', { trained: null })
+      t.send('yi', 'opsAppoint', appoint('ding', 'host'))
+      t.send('yi', 'takeover', {
+        eventId: e.id,
+        previous: 'bing',
+        ownerVersion: 0,
+        userId: 'ding',
+        reason: '资质到期',
+      })
+    }
+    t.send('yi', 'review', { eventId: e.id, reviewVersion: actor('yi').reviewVersion, accept: true })
+    assert.equal(actor('yi').stage, 'published')
+  }
+})
+test('升版沿用组织专用复核岗，团队默认免审时仍取较严要求，改岗或降低审批须逐项核对', () => {
+  const t = trio()
+  t.apply('ding', '丁')
+  const p = t.policy()
+  p.positions.push(newPosition('mentor', '带教老师', ['review']))
+  p.defaultMode = 'none'
+  p.templates[0].reviewer = 'mentor'
+  t.update(p)
+  t.send('yi', 'opsAppoint', appoint('ding', 'mentor'))
+  const first = t.create('bing')
+  t.config.templates[0].version++
+  t.config.templates[0].publication = { review: true }
+  let draft = t.send('jia', 'opsView').organization.policy
+  assert.equal(draft.templates[0].reviewer, 'mentor')
+  assert.equal(draft.templates[0].mode, 'independent')
+  assert.throws(() => t.create('bing'), { code: 'TEMPLATE' })
+  const impact = t.send('jia', 'opsPreview', { policy: draft }).impact
+  assert.equal(impact.bindings[0].previous.reviewer, 'mentor')
+  assert.equal(impact.bindings[0].declared.reviewer, 'admin')
+  assert.equal(impact.bindings[0].teamDefault, 'none')
+  assert.equal(impact.bindings[0].proposed.reviewer, 'mentor')
+  assert.deepEqual(impact.confirmChanges, [])
+  t.update(draft)
+  const second = t.create('bing')
+  assert.equal(second.stage, 'pending')
+  assert.equal(t.view('yi').events[0].can.review, false)
+  t.reject('yi', 'review', { eventId: second.id, accept: true })
+  t.send('ding', 'review', { eventId: second.id, accept: true })
+  assert.equal(t.state().events.find((r) => r.id === first.id).stage, 'pending')
+  draft = t.policy()
+  draft.templates[0].reviewer = 'admin'
+  const preview = t.send('jia', 'opsPreview', { policy: draft }).impact
+  assert.equal(preview.confirmChanges.length, 1)
+  t.reject('jia', 'opsPolicy', { confirmed: true, policy: draft }, 'CONFIRM')
+  draft.templates[0].mode = 'none'
+  t.reject(
+    'jia',
+    'opsPolicy',
+    { confirmed: true, policy: draft, confirmChanges: preview.confirmChanges },
+    'CONFIRM',
+  )
+  t.update(draft)
+  assert.equal(t.create('bing').stage, 'published')
+  assert.equal(t.send('jia', 'opsLog').log.entries[0].confirmChanges[0].proposed.mode, 'none')
+})
+test('团队默认放宽须确认每份继承模板，旧确认不能复用，升版从严预填', () => {
+  const t = trio()
+  const p = t.policy()
+  p.templates[0].mode = 'inherit'
+  p.templates[1].mode = 'inherit'
+  t.update(p)
+  p.defaultMode = 'none'
+  const { impact } = t.send('jia', 'opsPreview', { policy: p })
+  assert.deepEqual(
+    impact.confirmChanges.map((x) => x.scope),
+    ['team', 'template', 'template'],
+  )
+  const ack = { policy: p, confirmed: true, confirmChanges: impact.confirmChanges }
+  t.reject('jia', 'opsPolicy', { ...ack, confirmChanges: ack.confirmChanges.slice(0, 2) }, 'CONFIRM')
+  t.reject('jia', 'opsPolicy', { ...ack, confirmChanges: true }, 'CONFIRM')
+  t.send('jia', 'opsPolicy', ack)
+  assert.equal(t.create('bing').stage, 'published')
+  t.config.templates[0].version++
+  const { policy } = t.send('jia', 'opsView').organization
+  assert.equal(policy.templates[0].mode, 'independent')
+  t.update(policy)
+  assert.equal(t.create('bing').stage, 'pending')
+})
+
+test('待审岗位不被规则编辑、外部指定或旧决定替换，续任到期必须重新申请', () => {
+  const t = trio()
+  const p = t.policy()
+  Object.assign(p.positions[2], { route: 'review', termDays: 3 })
+  t.update(p)
+  const post = appoint('bing', 'publisher')
+  const approve = { ...post, accept: true }
+  t.send('bing', 'opsApply', post)
+  const { id, policyVersion, approver, termDays } = t.state().organization.applications[0]
+  assert.equal(id, t.state().organization.version)
+  assert.deepEqual([policyVersion, approver, termDays], [2, 'admin', 3])
+  for (const change of [
+    { approver: 'steward' },
+    { termDays: 0 },
+    { maximum: 3 },
+    { requires: ['trained'] },
+    { route: 'claim' },
+  ]) {
+    const policy = t.policy()
+    Object.assign(policy.positions[2], change)
+    t.reject('jia', 'opsPreview', { policy }, 'IN_USE')
+    t.reject('jia', 'opsPolicy', { confirmed: true, policy }, 'IN_USE')
+  }
+  const stale = { ...approve, opsVersion: t.state().organization.version }
+  t.send('bing', 'opsWithdraw', { ...post, applicationId: id })
+  t.send('bing', 'opsApply', post)
+  assert.notEqual(t.state().organization.applications[0].id, id)
+  t.reject('yi', 'opsDecide', stale, 'STALE')
+  t.reject('yi', 'opsDecide', approve, 'STALE')
+  t.reject('yi', 'opsDecide', { ...approve, applicationId: id }, 'STALE')
+  t.reject('bing', 'opsWithdraw', { ...post, applicationId: id }, 'STALE')
+  t.send('yi', 'opsDecide', t.decision(post))
+  t.tick(2 * 86400000)
+  t.send('bing', 'opsApply', { ...post, renew: true })
+  t.tick(86400000)
+  const view = t.send('yi', 'opsView').organization
+  assert.match(view.applications.rows[0].problem, /任期已满/)
+  t.reject('yi', 'opsDecide', t.decision(post), 'STAGE')
+  t.reject(
+    'yi',
+    'member',
+    { userId: 'bing', roles: ['owner', 'publisher'], status: 'active', qualifications: {} },
+    'IN_USE',
+  )
+  t.send('yi', 'opsDecide', t.decision(post, false))
+  t.reject(
+    'yi',
+    'member',
+    { userId: 'bing', roles: ['owner', 'publisher'], status: 'active', qualifications: {} },
+    'STAGE',
+  )
+  t.send('bing', 'opsApply', post)
+  t.send('yi', 'opsDecide', t.decision(post))
+  assert.ok(t.view('bing').me.roles.includes('publisher'))
+})
+test('运营任务随连续续任保留，撤职后重任须重派，已提交的成果按原岗位名称独立核定', () => {
+  const t = trio()
+  const p = t.policy()
+  p.positions.push({ ...newPosition('group', '活动联络员'), termDays: 3 })
+  t.update(p)
+  const post = appoint('bing', 'group')
+  t.send('yi', 'opsAppoint', post)
+  t.send('jia', 'opsAssign', { ...post, title: '筹备值班' })
+  const first = t.state().organization.tasks[0]
+  const task = { taskId: first.id, confirmed: true }
+  const submit = { ...task, outcome: '已核对排班', minutes: 90 }
+  const row = () => t.send('jia', 'opsView').organization.tasks.rows[0]
+  t.tick(2 * 86400000)
+  t.send('yi', 'opsRenew', post)
+  assert.equal(row().unavailable, false)
+  t.send('bing', 'opsStartTask', task)
+  t.send('yi', 'opsRevoke', post)
+  t.send('yi', 'opsAppoint', post)
+  assert.equal(row().unavailable, true)
+  t.reject('bing', 'opsSubmit', submit)
+  t.send('jia', 'opsReassign', { ...task, userId: 'bing' })
+  assert.notEqual(row().appointmentId, first.appointmentId)
+  assert.equal(row().unavailable, false)
+  t.send('bing', 'opsStartTask', task)
+  t.send('bing', 'opsSubmit', submit)
+  const changed = t.policy()
+  changed.positions.at(-1).name = '新的岗位名'
+  t.update(changed)
+  t.send('yi', 'opsRevoke', post)
+  assert.equal(row().positionName, '活动联络员')
+  assert.equal(row().unavailable, true)
+  t.send('jia', 'opsVerify', { ...task, accept: true })
+  const credit = t.state().records[0]
+  assert.equal(credit.template, '组织运营 · 活动联络员')
+  assert.equal(credit.approvedBy, 'jia')
+  assert.equal(credit.minutes, 90)
+  assert.equal(t.view('bing').totalMinutes, 90)
+})
+test('成员资格失效暂停新增，已预约家庭仍能查看与取消，现有岗位和审批均保留', () => {
+  const t = trio()
+  const p = t.policy()
+  p.positions[1].requires = ['trained']
+  t.send('yi', 'member', {
+    userId: 'bing',
+    roles: ['owner'],
+    status: 'active',
+    qualifications: { trained: NOW + 3600000 },
+  })
+  t.update(p)
+  t.apply('ding', '丁', ['publisher'], 'yi', { trained: null })
+  const e = t.create('bing', 0, { overrides: { minimum: 1 } })
+  const act = (id, type, extra = {}) => t.send(id, type, { eventId: e.id, ...extra })
+  const read = (id, token) =>
+    t.send(id, 'view', token ? { token } : {}).view.events.find((r) => r.id === e.id)
+  act('yi', 'review', { accept: true })
+  act('ding', 'enroll')
+  act('bing', 'confirm')
+  act('ding', 'confirm')
+  const token = read('ding').shareToken
+  const booking = { eventId: e.id, token, adults: 1, children: 1, name: '测试家庭' }
+  t.send('guest', 'book', booking)
+  t.tick(3600001)
+  assert.equal(read('ding').status.paused, true)
+  assert.equal(read('yi').can.needsOwner, true)
+  assert.equal(read('ding').shareToken, undefined)
+  assert.equal(read('guest', token).myBooking.name, booking.name)
+  t.reject('other', 'book', booking, 'CLOSED')
+  t.reject('yi', 'enroll', { eventId: e.id }, 'CLOSED')
+  act('guest', 'release', { token, bookingId: read('guest', token).myBooking.id })
+  assert.equal(read('guest', token).myBooking, null)
+  t.send('yi', 'member', {
+    userId: 'bing',
+    roles: ['owner'],
+    status: 'active',
+    qualifications: { trained: null },
+  })
+  assert.equal(read('ding').status.opening, 'open')
+  assert.equal(read('ding').myParticipation.status, 'confirmed')
+  assert.equal(t.state().events[0].lastReview.by, 'yi')
+})
+
+test('旧版重提没有提交人时按已知交接链回避，未携带版本的复核页必须刷新', () => {
+  const t = trio()
+  t.send('jia', 'opsAppoint', appoint('bing'))
+  const e = t.create('jia')
+  const state = copy(t.state())
+  const old = state.events[0]
+  delete old.reviewVersion
+  delete old.submittedBy
+  delete old.submittedAt
+  old.lastReview = { by: 'yi', accepted: false, at: NOW }
+  old.lastTakeover = {
+    from: 'ding',
+    to: 'jia',
+    by: 'yi',
+    at: NOW,
+    revision: state.revision,
+    kind: 'emergency',
+    reason: '历史记录',
+  }
+  old.handoffs = [{ from: 'jia', to: 'bing' }, { from: 'bing', to: 'ding' }, old.lastTakeover]
+  state.audit = []
+  const legacy = team(t.config, state)
+  const cmd = { eventId: e.id, accept: true }
+  legacy.reject('bing', 'review', cmd)
+  legacy.reject('yi', 'review', cmd, 'STALE')
+  const row = legacy.view('yi').events[0]
+  assert.equal(row.can.review, true)
+  assert.match(row.submission.by, /未记录/)
+  assert.equal(row.submission.decision, '')
+  legacy.send('yi', 'review', { ...cmd, reviewVersion: row.reviewVersion })
+  assert.deepEqual(legacy.state().events[0].legacyReview, old.lastReview)
+})
+
+test('解除旧任期仅中止关联续任，不能同时清掉同岗位的新申请', () => {
+  const t = trio()
+  const p = t.policy()
+  Object.assign(p.positions[2], { route: 'review', termDays: 3 })
+  t.update(p)
+  const post = appoint('bing', 'publisher')
+  t.send('bing', 'opsApply', post)
+  t.send('yi', 'opsDecide', t.decision(post))
+  t.tick(3 * 86400000)
+  t.send('bing', 'opsApply', post)
+  const latest = t.decision(post)
+  t.send('yi', 'opsRevoke', post)
+  assert.deepEqual(t.decision(post), latest)
+  t.send('yi', 'opsDecide', latest)
+  t.tick(2 * 86400000)
+  t.send('bing', 'opsApply', { ...post, renew: true })
+  const renewal = t.decision(post)
+  t.send('yi', 'opsRevoke', post)
+  assert.equal(t.state().organization.applications.length, 0)
+  const change = t.send('jia', 'opsLog').log.entries[0]
+  assert.equal(change.before.application.id, renewal.applicationId)
+  assert.deepEqual(change.after.endedApplication, { id: renewal.applicationId, reason: 'revoked' })
+})
+test('交接管理权保留接任人的连续业务任职和执行中的任务，原管理人的任务须交班', () => {
+  const t = trio()
+  const assign = (id) => t.send('jia', 'opsAssign', { ...appoint(id), title: '整理值班记录' })
+  assign('yi')
+  assign('jia')
+  const [first, second] = t.state().organization.tasks
+  t.send('yi', 'opsStartTask', { confirmed: true, taskId: first.id })
+  t.send('jia', 'opsOffer', { confirmed: true, userId: 'yi' })
+  t.send('yi', 'opsAccept', { confirmed: true, offerId: t.state().organization.offer.id })
+  const rows = t.send('yi', 'opsView').organization.tasks.rows
+  assert.equal(rows.find((r) => r.id === first.id).unavailable, false)
+  assert.equal(rows.find((r) => r.id === second.id).unavailable, true)
+  t.reject('jia', 'opsStartTask', { confirmed: true, taskId: second.id })
+  t.send('yi', 'opsSubmit', { confirmed: true, taskId: first.id, minutes: 20, outcome: '已存档' })
+  t.reject('yi', 'opsVerify', { confirmed: true, taskId: first.id, accept: true })
+})
+
+test('培训确认和成员档案共用组织版本，不能用旧表单覆盖刚核验的资质', () => {
+  const t = trio()
+  const e = t.create('jia', 3)
+  const eventId = e.id,
+    userId = 'bing'
+  t.send('yi', 'review', { eventId, accept: true })
+  t.send(userId, 'enroll', { eventId })
+  t.send('jia', 'decide', { eventId, userId, accept: true })
+  t.send('jia', 'start', { eventId })
+  t.send(userId, 'checkin', { eventId, code: '123456' })
+  t.send('jia', 'begin', { eventId })
+  const version = t.view('jia').opsVersion
+  const expires = NOW + 86400000
+  t.send('yi', 'member', {
+    userId,
+    status: 'active',
+    roles: ['owner'],
+    qualifications: { trained: expires },
+  })
+  for (const opsVersion of [version, undefined])
+    t.reject('jia', 'grant', { eventId, userId, opsVersion }, 'STALE')
+  assert.equal(t.view(userId).me.qualifications.trained, expires)
+  t.send('jia', 'grant', { eventId, userId })
+  const log = t.send('jia', 'opsLog').log.entries[0]
+  assert.equal(log.type, 'grant')
+  assert.equal(log.before.trained, expires)
+  assert.equal(log.after.eventId, eventId)
+  assert.equal(log.after.qualifications.trained, null)
+  assert.equal(t.view(userId).totalMinutes, 0)
+})
+
+test('只编辑岗位保留资质原到期时刻，规则预览提示受影响的在办场次', () => {
+  const { qualificationDeadline } = require('../client/submission')
+  const expiry = NOW + 1234
+  const date = localTime(expiry).slice(0, 10)
+  assert.equal(qualificationDeadline(expiry, date), expiry)
+  assert.equal(qualificationDeadline(null, date), Date.parse(date + 'T23:59:59.999+08:00'))
+  assert.equal(qualificationDeadline(expiry, ''), null)
+  const t = trio()
+  const e = t.create('bing')
+  const rules = t.policy()
+  rules.positions.find((p) => p.id === 'owner').requires = ['trained']
+  const { impact } = t.send('jia', 'opsPreview', { policy: rules })
+  assert.ok(impact.warnings.some((w) => w.includes('1 场活动的负责人')))
+  assert.equal(t.state().events[0].id, e.id)
+  assert.ok(t.view('yi').events[0].can.approve)
+  t.update(rules)
+  assert.equal(t.view('yi').events[0].can.approve, false)
+  assert.equal(t.view('yi').events[0].can.review, true)
 })

@@ -62,11 +62,17 @@ function confirmOpening(batch, cmd, ctx, revision) {
   return confirmation[next]
 }
 function resetOpening(batch, cmd) {
-  if (
-    !batch.approvals ||
-    (!['configure', 'addShift', 'editShift'].includes(cmd.type) && staffing(batch).ready)
-  )
-    return ''
+  // The two people confirm the same schedule. Replacing a person can
+  // leave staffing above the minimum and still change what was reviewed.
+  const changed = [
+    'configure',
+    'addShift',
+    'editShift',
+    'assignShift',
+    'removeShift',
+    'schedule',
+  ].includes(cmd.type)
+  if (!batch.approvals || (!changed && staffing(batch).ready)) return ''
   delete batch.approvals
   return '，需重新确认开放'
 }

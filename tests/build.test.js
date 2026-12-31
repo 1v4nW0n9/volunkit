@@ -859,6 +859,11 @@ test('编译后的小程序从首次建队到任免、发布规则和交接都�
   p.tap('mode', { key: 'mode', index: 1 }, { value: '2' })
   await p.tap('previewPolicy')
   assert.match(p.render().text, /有效业务管理员 2/)
+  assert.match(p.render().text, /现行规则.*模板声明.*团队默认.*拟生效/)
+  assert.match(p.render().text, /请确认放宽审批/)
+  mini.confirmations.push(false)
+  await p.tap('savePolicy')
+  assert.equal(p.page.data.org.policyVersion, 1)
   await p.tap('savePolicy')
   assert.equal(p.page.data.org.policyVersion, 2)
   const compose = await mini.open('compose')
@@ -951,4 +956,75 @@ test('编译后的组织运营页面按资质申请岗位，分派、接单和�
   assert.match(p.render().text, /核定工作/)
   await p.tap('task', { index: 0, type: 'opsVerify', decision: 'yes' })
   assert.equal(mini.app.api.select('member').totalMinutes, 45)
+})
+
+test('编译后的小程序拒绝刷新前的复核操作，负责人到期后保留退回路径，续任提醒可以取消', async () => {
+  const { cloud: simulate, who } = require('./cloud-simulator')
+  const { NOW } = require('./fixture')
+  const { localTime } = require('../core/validate')
+  const { defaults: rules } = require('../core/organization/policy')
+  const config = defaults()
+  config.team.operations = rules(config.team)
+  config.team.operations.positions[1].termDays = 1
+  const db = simulate([], { bootstrap: who('jia'), adminIds: [], config })
+  let actor = 'bing'
+  const state = () => db.docs().get('deployment')?.state
+  const op = (type, fields = {}) =>
+    db.ok('jia', type, { confirmed: true, opsVersion: state()?.organization.version || 0, ...fields })
+  await op('opsInitialize')
+  await op('opsRegister', { name: '甲', roles: [] })
+  await op('opsImport', {
+    rows: [{ userId: who('bing'), name: '丙', basis: '模拟名册', qualifications: {} }],
+  })
+  await op('opsAppoint', { position: 'owner', userId: who('bing') })
+  const mini = miniRuntime(path.join(cloud, 'miniprogram'), {
+    init() {},
+    async callFunction({ data }) {
+      return { result: await db.send(actor, data.type, copy(data)) }
+    },
+  })
+  const compose = await mini.open('compose')
+  const date = localTime(NOW + 3 * 86400000).slice(0, 10)
+  compose.tap('date', {}, { value: date })
+  const value = {
+    title: '模拟导赏',
+    location: '南门',
+    minimum: '1',
+    minutes: '90',
+    people: '16',
+    children: '8',
+  }
+  mini.confirmations.push(false)
+  await compose.tap('submit', {}, { value })
+  assert.match(mini.prompts.at(-1), /任期.*续任/)
+  assert.equal(state().events.length, 0)
+  await compose.tap('submit', {}, { value })
+  const id = state().events[0].id
+  actor = 'jia'
+  const page = await mini.open('event', { id })
+  assert.match(page.render().text, /通过并发布/)
+  const old = page.page.sender()
+  await page.tap('refresh')
+  await old('review', { accept: true })
+  assert.match(mini.prompts.at(-1), /页面已变化/)
+  const another = await mini.open('event', { id })
+  mini.answers.push('请明确集合地点')
+  await page.tap('review', { result: 'no' })
+  actor = 'bing'
+  const edit = await mini.open('compose', { id })
+  await edit.tap('submit', {}, { value: { ...value, location: '东门' } })
+  assert.equal(state().events[0].location, '东门')
+  actor = 'jia'
+  await another.tap('review', { result: 'yes' })
+  assert.match(another.render().text, /申请内容或负责人已变化/)
+  assert.equal(state().events[0].stage, 'pending')
+  await page.tap('refresh')
+  assert.match(page.render().text, /曾退回.*南门.*请明确集合地点/)
+  db.tick(24)
+  await page.tap('refresh')
+  assert.doesNotMatch(page.render().text, /通过并发布/)
+  assert.match(page.render().text, /不符合本场岗位.*退回修改/)
+  mini.answers.push('请协调其他合格负责人')
+  await page.tap('review', { result: 'no' })
+  assert.equal(state().events[0].stage, 'returned')
 })

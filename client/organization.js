@@ -2,6 +2,7 @@
 // definitions and validation travel to the device. The server alone decides
 // who holds an office and whether a particular action is allowed.
 const policy = require('../core/organization/policy')
+const { policyImpact } = require('../core/organization/policy-impact')
 const { copy, ensure, localTime } = require('../core/validate')
 const { LABEL, ROUTE_LABEL, BUILT_IN, CAPABILITIES, MODES, CHOICES, ROUTES, post, capable } = policy
 /** @param {string[]} ids @param {Record<string,string>} [names] */
@@ -181,6 +182,73 @@ function changes(config, before, after) {
     if (!after.templates.some((b) => b.id === t.id)) result.push('移除模板 ' + t.id)
   return result
 }
+// The comparison uses the names of the posts in each source. A familiar
+// label cannot hide a reassignment to a different post id.
+function comparison(config, before, after, impact) {
+  const deployment = policy.policyFromConfig(config)
+  const title = (c) => (config.templates.find((t) => t.id === c.id)?.name || c.id) + ' v' + c.version
+  const describe = (p, r) => {
+    if (!r) return '首次设置'
+    const name = (key) => (post(p, r[key])?.name || '未配置') + ' (' + r[key] + ')'
+    return (
+      (r.inherit ? '跟随团队 → ' : '') +
+      modeTitle(r.mode, name('exempt')) +
+      ' · 发起 ' +
+      name('initiator') +
+      ' · 复核 ' +
+      name('reviewer') +
+      (r.mode === 'admin_exempt' ? '' : ' · 免审岗位 ' + name('exempt') + '（未启用）')
+    )
+  }
+  const comparisons = impact.bindings.map((c) => ({
+    id: c.id,
+    title: title(c),
+    previous: (c.previous ? 'v' + c.previousVersion + ' · ' : '') + describe(before, c.previous),
+    declared: describe(deployment, c.declared),
+    teamDefault: LABEL[c.teamDefault],
+    proposed: describe(after, c.proposed),
+  }))
+  const risks = impact.confirmChanges.map((c) => {
+    if (c.scope === 'team')
+      return (
+        '降低组织约束 · 最低要求 ' +
+        LABEL[c.previous.minimum] +
+        ' → ' +
+        LABEL[c.proposed.minimum] +
+        '，默认 ' +
+        LABEL[c.previous.defaultMode] +
+        ' → ' +
+        LABEL[c.proposed.defaultMode]
+      )
+    if (c.scope === 'position') {
+      const rule = (p, row) => {
+        if (!row) return '新增岗位'
+        const who =
+          row.approver === 'steward'
+            ? '超级管理员'
+            : post(p, row.approver).name + ' (' + row.approver + ')'
+        const requires = row.requires.map((k) => config.team.qualifications[k] || k).join('、')
+        return [ROUTE_LABEL[row.route], requires || '无额外资质', who + '办理'].join(' · ')
+      }
+      return (
+        c.proposed.name +
+        ' · 请确认任职条件变化\n' +
+        rule(before, c.previous) +
+        '\n→ ' +
+        rule(after, c.proposed)
+      )
+    }
+    const current = comparisons.find((item) => item.id === c.id)
+    return (
+      title(c) +
+      ' · 请确认放宽审批或更换办理岗位\n' +
+      (c.previous ? current.previous : current.declared) +
+      '\n→ ' +
+      current.proposed
+    )
+  })
+  return { comparisons, risks }
+}
 const actionNames = {
   opsInitialize: '初始化与迁移',
   opsRegister: '建队登记',
@@ -213,6 +281,14 @@ const results = {
   withdrawn: '已撤回',
   returned: '已退回',
 }
+const endReasons = {
+  accepted: '已接收',
+  expired: '已到期',
+  member_suspended: '接任人的成员资格暂停，移交中止',
+  admin_revoked: '接任人的业务管理任职解除，移交中止',
+  cancelled: '原管理人已取消',
+  recovery: '应急恢复，原移交中止',
+}
 function logEntries(log) {
   return log.entries.map((row) => ({
     index: row.index,
@@ -221,6 +297,11 @@ function logEntries(log) {
     actor: row.actor,
     target: row.target,
     result: results[row.result] || row.result,
+    succession: row.succession
+      ? '移交 #' + row.succession.offer.id + ' · ' + endReasons[row.succession.endedOffer.reason]
+      : '',
+    parties: row.succession ? row.succession.offer.from + ' → ' + row.succession.offer.to : '',
+    acknowledged: row.confirmChanges?.length || 0,
     before: JSON.stringify(row.before),
     after: JSON.stringify(row.after),
   }))
@@ -260,6 +341,8 @@ module.exports = {
   applyToConfig,
   importDraft,
   changes,
+  policyImpact,
+  comparison,
   logEntries,
   startView,
 }

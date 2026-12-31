@@ -1,8 +1,12 @@
 const { keys, ensure, text, copy } = require('../validate')
+const { transferable } = require('../rules')
 const { notify } = require('../event-helpers')
+const { finishOffer } = require('./succession')
+const { canonical } = require('../history')
 const { policyFromConfig, post, validatePolicy, capable, effective } = require('./policy')
-const { DAY, memberOf, personFor, problem } = require('./authority')
-const { install, journal, checkQualifications } = require('./appointments')
+const { policyImpact } = require('./policy-impact')
+const { DAY, memberOf, personFor, problem, excludedReviewers, canRecover } = require('./authority')
+const { install, journal, checkQualifications, activeTerm } = require('./appointments')
 
 function requireSteward(actor) {
   ensure(actor.superAdmin, 'FORBIDDEN', '仅超级管理员可办理')
@@ -114,8 +118,9 @@ function offer(state, ctx, cmd, actor) {
     'INELIGIBLE',
     '请选择另一名在册成员',
   )
+  const succession = finishOffer(state, ctx, null)
   org.offer = { id: org.version, from: actor.id, to: cmd.userId, at: ctx.now, expires: ctx.now + DAY }
-  journal(state, ctx, cmd, cmd.userId, before, org.offer, 'pending')
+  journal(state, ctx, cmd, cmd.userId, before, org.offer, 'pending', succession ? { succession } : {})
   notify(state, ctx, cmd.userId, null, '有待接收的超级管理员移交。请在 24 小时内进入「组织运营」核对。')
 }
 function transfer(state, ctx, cmd, actor) {
@@ -141,13 +146,14 @@ function transfer(state, ctx, cmd, actor) {
       '部署方恢复授权无效或已失效',
     )
     text(r.basis, '恢复依据', 80)
+    ensure(canRecover(actor, ctx), 'INELIGIBLE', '暂停或已退回的账号不能接管，请先核对成员资格')
   } else {
     ensure(pending && pending.from === old && pending.id === cmd.offerId, 'STALE', '移交状态已变更')
     if (cmd.type === 'opsCancel') {
       requireSteward(actor)
-      org.offer = null
-      journal(state, ctx, cmd, pending.to, pending, null, 'cancelled')
-      notify(state, ctx, pending.to, null, '移交已取消，原管理权限不变。')
+      ensure(pending.expires > ctx.now, 'STALE', '移交已到期，请刷新')
+      const succession = finishOffer(state, ctx, 'cancelled')
+      journal(state, ctx, cmd, pending.to, pending, null, 'cancelled', { succession })
       return
     }
     ensure(pending.to === actor.id, 'FORBIDDEN', '仅指定接任人可接收')
@@ -163,18 +169,30 @@ function transfer(state, ctx, cmd, actor) {
   org.appointments = org.appointments.filter(
     (a) => !(a.position === 'admin' && [old, actor.id].includes(a.userId)),
   )
-  org.offer = null
+  const succession = finishOffer(state, ctx, recovery ? 'recovery' : 'accepted')
   org.steward = actor.id
   org.founderPending = false
   const replacement = install(state, ctx, actor.id, post(org.policy, 'admin'), 'steward')
+  // Taking custody does not break an existing uninterrupted business term.
+  const currentAdmin = before.administrators.find((a) => a.userId === actor.id)
+  if (activeTerm(currentAdmin, ctx.now)) replacement.appointmentId = currentAdmin.appointmentId ?? 0
   const authorized = personFor(state, actor.id, ctx.now).admin
-  journal(state, ctx, cmd, actor.id, before, {
-    steward: actor.id,
-    appointment: replacement,
-    authorized,
-    previousAdmin: false,
-    ...(recovery ? { basis: ctx.recovery.basis } : {}),
-  })
+  journal(
+    state,
+    ctx,
+    cmd,
+    actor.id,
+    before,
+    {
+      steward: actor.id,
+      appointment: replacement,
+      authorized,
+      previousAdmin: false,
+      ...(recovery ? { basis: ctx.recovery.basis } : {}),
+    },
+    'ok',
+    succession ? { succession } : {},
+  )
   notify(state, ctx, old, null, '超级管理员已交接。你已退出管理，原有业务岗位和在册状态保留。')
   notify(
     state,
@@ -207,7 +225,17 @@ function previewPolicy(state, ctx, cmd, actor) {
         'IN_USE',
         p.name + ' 已有任职、申请或任务，请先办理交接再删除或更换权限',
       )
-    if (next?.route !== p.route)
+    // Do not change the deal after someone has applied. Names may be
+    // corrected and unrelated posts may still be maintained.
+    if (
+      next &&
+      (next.route !== p.route ||
+        next.approver !== p.approver ||
+        next.termDays !== p.termDays ||
+        next.maximum !== p.maximum ||
+        next.requires.length !== p.requires.length ||
+        p.requires.some((k) => !next.requires.includes(k)))
+    )
       ensure(
         !org.applications.some((a) => a.position === p.id),
         'IN_USE',
@@ -275,8 +303,15 @@ function previewPolicy(state, ctx, cmd, actor) {
   const stuck = state.events.filter(
     (e) =>
       e.stage === 'pending' &&
-      !holders(e.approval?.reviewer || 'admin').some((id) => id !== e.ownerId && id !== e.creatorId),
+      !holders(e.approval?.reviewer || 'admin').some((id) => !excludedReviewers(e).includes(id)),
   )
+  const missingLeads = state.events.filter(
+    (e) => transferable(e) && !holders(e.approval?.initiator || 'owner').includes(e.ownerId),
+  )
+  if (missingLeads.length)
+    warnings.push(
+      '现有 ' + missingLeads.length + ' 场活动的负责人将无法履职，请安排任职、资质核验或交接',
+    )
   if (stuck.length) warnings.push('现有 ' + stuck.length + ' 场待审活动将缺少独立复核人')
   for (const p of policy.positions) {
     if (p.route === 'claim' && post(before, p.id)?.route !== 'claim') {
@@ -286,15 +321,29 @@ function previewPolicy(state, ctx, cmd, actor) {
         warnings.push(p.name + ' · 认领后可参与对外开放并分享邀请')
     }
   }
-  return { paused, restored, admins, warnings }
+  return { paused, restored, admins, warnings, ...policyImpact(ctx.config, before, policy) }
 }
 function amendPolicy(state, ctx, cmd, actor) {
-  previewPolicy(state, ctx, cmd, actor)
+  const { confirmChanges } = previewPolicy(state, ctx, cmd, actor)
+  ensure(
+    canonical(confirmChanges) === canonical(cmd.confirmChanges === undefined ? [] : cmd.confirmChanges),
+    'CONFIRM',
+    '请重新预览，单独确认放宽的要求或变更的办理岗位',
+  )
   const org = state.organization
   const before = org.policy
   org.policy = copy(cmd.policy)
   org.policyVersion++
-  journal(state, ctx, cmd, 'operations', before, org.policy)
+  journal(
+    state,
+    ctx,
+    cmd,
+    'operations',
+    before,
+    org.policy,
+    'ok',
+    confirmChanges.length ? { confirmChanges } : {},
+  )
 }
 module.exports = {
   initialize,

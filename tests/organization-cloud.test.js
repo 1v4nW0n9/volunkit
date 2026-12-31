@@ -11,6 +11,10 @@ const data = (c) => c.docs().get('deployment').state
 const org = (c) => data(c).organization
 const version = (c) => org(c)?.version || 0
 const secure = (c, fields = {}) => ({ confirmed: true, opsVersion: version(c), ...fields })
+async function savePolicy(c, policy) {
+  const { impact } = await c.ok('jia', 'opsPreview', { policy, opsVersion: version(c) })
+  return c.ok('jia', 'opsPolicy', secure(c, { policy, confirmChanges: impact.confirmChanges }))
+}
 const appoint = (id) => ({ userId: who(id), position: 'admin' })
 const begin = async (c) => {
   await c.ok('jia', 'opsInitialize', { confirmed: true, opsVersion: 0 })
@@ -187,7 +191,7 @@ test('云端并发核定只记一次工时，备份交叉校验管理移交、�
   const c = await ready()
   const policy = copy(org(c).policy)
   policy.templates[0].mode = 'none'
-  await c.ok('jia', 'opsPolicy', secure(c, { policy }))
+  await savePolicy(c, policy)
   await c.ok(
     'jia',
     'opsAssign',
@@ -247,7 +251,7 @@ test('大名单导出途中非管理员领队的资格失效，也会收回已�
   const policy = copy(org(c).policy)
   policy.positions[1].requires = ['trained']
   policy.templates[0].mode = 'none'
-  await c.ok('jia', 'opsPolicy', secure(c, { policy }))
+  await savePolicy(c, policy)
   const { eventId } = await c.ok('bing', 'create', eventFields(c))
   const state = data(c)
   for (let i = 0; i < 420; i++) {
@@ -294,4 +298,175 @@ test('管理员的旧任职指令和任务确认在权限撤销后不可重放',
   await c.ok('jia', 'opsRevoke', secure(c, appoint('yi')))
   assert.equal((await c.send('yi', 'opsAssign', assignment)).code, 'FORBIDDEN')
   assert.equal((await c.send('yi', 'opsAppoint', position)).code, 'FORBIDDEN')
+})
+
+test('暂停接任人、通知双方和移交结果同一事务提交，写入失败可安全重试，备份可核对', async () => {
+  const c = await ready()
+  const target = who('bing')
+  await c.ok('jia', 'opsOffer', secure(c, { userId: target }))
+  const pending = copy(org(c).offer)
+  const old = secure(c, { offerId: pending.id })
+  const suspension = {
+    requestId: 'suspend-receiver',
+    opsVersion: version(c),
+    userId: target,
+    roles: [],
+    status: 'suspended',
+    qualifications: {},
+  }
+  const snapshot = structuredClone(c.docs())
+  const last = 'operations_log_' + (version(c) + 1)
+  for (const id of [last, 'deployment']) {
+    c.fail(id)
+    assert.equal((await c.send('yi', 'member', suspension)).code, 'STORAGE')
+    assert.deepEqual(c.docs(), snapshot)
+  }
+  c.fail('')
+  await c.ok('yi', 'member', suspension)
+  assert.equal(org(c).offer, null)
+  assert.equal(org(c).steward, who('jia'))
+  assert.equal((await c.send('bing', 'opsAccept', old)).code, 'STALE')
+  const rows = (await c.ok('jia', 'opsLog')).log.entries
+  assert.equal(rows[0].type, 'member')
+  assert.equal(rows[0].actor, who('yi'))
+  assert.equal(rows[1].type, 'opsOffer')
+  assert.equal(rows[1].result, 'pending')
+  assert.deepEqual(rows[0].before.offer, pending)
+  assert.equal(rows[0].after.offer, null)
+  assert.deepEqual(rows[0].after.endedOffer, {
+    id: pending.id,
+    result: 'cancelled',
+    reason: 'member_suspended',
+  })
+  assert.match(
+    require('../client/organization').logEntries({ entries: rows })[0].succession,
+    /成员资格暂停/,
+  )
+  const messages = data(c).messages.filter(
+    (m) => !snapshot.get('deployment').state.messages.some((before) => before.id === m.id),
+  )
+  assert.deepEqual(messages.map((m) => m.to).sort(), [who('jia'), target].sort())
+  assert.ok(messages.every((m) => m.body.includes('移交')))
+  assert.equal((await c.send('yi', 'opsLog')).code, 'FORBIDDEN')
+  const committed = structuredClone(c.docs())
+  assert.ok((await c.ok('yi', 'member', suspension)).replayed)
+  assert.deepEqual(c.docs(), committed)
+  assert.ok((await inspectBackup(committed)).ok)
+  for (const change of [
+    (e) => delete e.succession,
+    (e) => (e.succession.offer.to = who('yi')),
+    (e) => (e.after.endedOffer.reason = 'expired'),
+    (e) => e.before.offer.id++,
+  ]) {
+    const altered = structuredClone(committed)
+    change(altered.get(last).entry)
+    await assert.rejects(inspectBackup(altered), { code: 'BACKUP' })
+  }
+})
+test('接收与暂停竞态只有一项落地，原移交只有一个结束记录', async () => {
+  for (const acceptFirst of [true, false]) {
+    const c = await ready()
+    await c.ok('jia', 'opsOffer', secure(c, { userId: who('bing') }))
+    const id = org(c).offer.id
+    const accept = () => c.send('bing', 'opsAccept', secure(c, { offerId: id }))
+    const suspend = () =>
+      c.send('yi', 'member', {
+        userId: who('bing'),
+        roles: [],
+        status: 'suspended',
+        qualifications: {},
+        opsVersion: version(c),
+      })
+    const results = await Promise.all(acceptFirst ? [accept(), suspend()] : [suspend(), accept()])
+    assert.equal(results.filter((r) => r.ok).length, 1)
+    assert.ok(c.retries() > 0)
+    assert.equal(org(c).offer, null)
+    const { steward } = org(c)
+    const accepted = steward === who('bing')
+    assert.equal(
+      data(c).members.find((m) => m.id === who('bing')).status,
+      accepted ? 'active' : 'suspended',
+    )
+    const rows = [...c.docs().values()].filter((d) => d.entry?.succession?.offer.id === id)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].entry.succession.endedOffer.result, accepted ? 'accepted' : 'cancelled')
+    assert.ok((await inspectBackup(c.docs())).ok)
+  }
+})
+test('到期和撤职分别记录真实原因，过期后只读访问不写入，重发保留上一笔的终态', async () => {
+  const c = await ready()
+  const issue = () => c.ok('jia', 'opsOffer', secure(c, { userId: who('yi') }))
+  await issue()
+  const first = org(c).offer.id
+  await c.ok('jia', 'opsRevoke', secure(c, appoint('yi')))
+  assert.equal(org(c).offer, null)
+  const end = () => c.docs().get('operations_log_' + version(c)).entry.succession
+  assert.deepEqual(end().endedOffer, { id: first, reason: 'admin_revoked', result: 'cancelled' })
+  await issue()
+  const second = org(c).offer.id
+  c.tick(24)
+  const snapshot = structuredClone(c.docs())
+  for (const actor of ['jia', 'yi']) {
+    const { organization: o } = await c.ok(actor, 'opsView')
+    assert.equal(o.offer, null)
+    assert.equal(o.expiredOffer, second)
+  }
+  assert.equal((await c.send('yi', 'opsAccept', secure(c, { offerId: second }))).code, 'STALE')
+  assert.deepEqual(c.docs(), snapshot)
+  await issue()
+  assert.equal(end().endedOffer.reason, 'expired')
+  assert.equal(end().endedOffer.id, second)
+  const third = org(c).offer.id
+  assert.notEqual(third, second)
+  assert.ok((await inspectBackup(c.docs())).ok)
+  c.tick(25)
+  await c.ok('jia', 'member', {
+    opsVersion: version(c),
+    userId: who('yi'),
+    roles: [],
+    qualifications: {},
+    status: 'suspended',
+  })
+  assert.deepEqual(end().endedOffer, { id: third, reason: 'expired', result: 'expired' })
+  assert.ok((await inspectBackup(c.docs())).ok)
+})
+test('应急恢复中止原接收流程，暂停账号不能凭恢复提名直接恢复业务管理', async () => {
+  const c = await ready()
+  await c.ok('jia', 'opsOffer', secure(c, { userId: who('yi') }))
+  const old = org(c).offer.id
+  const restoreAsBing = () =>
+    cloud(c.docs(), {
+      managed: true,
+      adminIds: [],
+      recovery: {
+        from: who('jia'),
+        to: who('bing'),
+        appId,
+        teamKey: config.team.key,
+        version: version(c),
+        expires: NOW + 60000,
+        basis: '演练登记-1',
+      },
+    })
+  const restored = restoreAsBing()
+  await restored.ok('bing', 'opsRecover', secure(restored))
+  assert.equal(org(restored).offer, null)
+  const entry = (await restored.ok('bing', 'opsLog')).log.entries[0]
+  assert.deepEqual(entry.succession.endedOffer, { id: old, reason: 'recovery', result: 'cancelled' })
+  assert.ok(data(restored).messages.some((m) => m.to === who('yi') && m.body.includes('应急恢复')))
+  assert.ok((await inspectBackup(restored.docs())).ok)
+  await c.ok('jia', 'member', {
+    userId: who('bing'),
+    status: 'suspended',
+    roles: [],
+    qualifications: {},
+    opsVersion: version(c),
+  })
+  const blocked = restoreAsBing()
+  const blockedView = (await blocked.ok('bing', 'view')).view
+  assert.ok(!blockedView.canRecover)
+  assert.equal(blockedView.opsVersion, undefined)
+  assert.equal((await blocked.send('bing', 'opsRecover', secure(blocked))).code, 'INELIGIBLE')
+  assert.equal(org(blocked).steward, who('jia'))
+  assert.equal(org(blocked).offer.id, old)
 })

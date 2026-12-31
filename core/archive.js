@@ -105,6 +105,7 @@ function details(state, entry, event, page) {
   )
   const rows = [
     ...handoffs.map((item) => handoffRow(state, item)),
+    ...(event.endedHandoffs || []).map((item) => handoffRow(state, item)),
     ...notes,
     ...event.shift.participants.map((p) => ({
       name: memberOf(state, p.userId).name,

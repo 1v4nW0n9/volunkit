@@ -34,7 +34,7 @@ module.exports = {
       message += '\n' + cmd.outcome + ' · ' + minutes + ' 分钟'
     } else if (type === 'opsReassign') {
       title = '转派运营任务'
-      cmd.userId = await input('接任人账号', '同一岗位其他在任成员的内部账号标识')
+      cmd.userId = await input('接任人账号', '同一岗位的在任成员账号，重新任职后可重派给本人')
       if (!cmd.userId) return
       message += '\n转派给 ' + cmd.userId + '，原执行人退出。'
     } else if (type === 'opsVerify' || type === 'opsCloseTask') {

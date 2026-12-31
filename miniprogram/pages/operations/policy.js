@@ -104,7 +104,13 @@ module.exports = {
       org.version === this.data.org?.version &&
       JSON.stringify(this.data.edit?.draft) === JSON.stringify(edit.draft)
     )
-      this.setData({ preview: { changes, ...reply.impact } })
+      this.setData({
+        preview: {
+          changes,
+          ...reply.impact,
+          ...ui.comparison(config, org.previousPolicy, edit.draft, reply.impact),
+        },
+      })
     else if (reply && !reply.ok) {
       app.error(this, reply.message)
       await this.refresh()
@@ -112,7 +118,12 @@ module.exports = {
   },
   async savePolicy() {
     const { org, edit, preview } = this.data
-    if (!preview) return
+    if (!preview || this.sending) return
+    const { risks, confirmChanges } = preview
+    for (const [i, risk] of risks.entries()) {
+      if (!(await ask('单独确认变更 ' + (i + 1) + '/' + risks.length, risk, '已核对'))) return
+      if (this.data.preview !== preview) return app.error(this, '草案已变化，请重新预览')
+    }
     const message =
       '将暂停 ' +
       preview.paused +
@@ -122,7 +133,7 @@ module.exports = {
       preview.admins +
       ' 名有效业务管理员。现有活动保留原审批规则，任期长度仅适用于新任命。'
     return this.commit(
-      { type: 'opsPolicy', policy: edit.draft },
+      { type: 'opsPolicy', policy: edit.draft, confirmChanges },
       '使 ' + preview.changes.length + ' 项变更生效',
       message,
       '发布规则',

@@ -1,12 +1,21 @@
 const { checkContext, userFor } = require('./engine')
-const { personFor, preview, possibleReviewer } = require('./organization/authority')
+const { approvalBlock, summary, reviewVersion } = require('./review')
+const { coverageWarning } = require('./coverage')
+const {
+  personFor,
+  preview,
+  canRecover,
+  possibleReviewer,
+  excludedReviewers,
+  leadLimit,
+} = require('./organization/authority')
 const { summaryFor } = require('./organization/appointments')
 const { copy, localTime, ensure } = require('./validate')
 const r = require('./rules')
 const service = require('./service')
 const { card } = require('./activity-card')
 const { paginate, agenda } = require('./activity-pages')
-const { handoffRow } = require('./event-helpers')
+const { handoffRow, proposalVersion } = require('./event-helpers')
 const { grantFor } = require('./work/wechat')
 
 function roster(state, event) {
@@ -17,6 +26,7 @@ function roster(state, event) {
         (p.status === 'cancelled' && p.checkedAt),
     )
     .map((p) => ({
+      id: p.id,
       userId: p.userId,
       name: r.memberOf(state, p.userId).name,
       status: p.status,
@@ -51,6 +61,7 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
   const can = {
     review: r.canReview(event, user),
     takeover: user.admin && transferable,
+    needsOwner: user.admin && transferable && !r.canLead(event, personFor(state, event.ownerId, now)),
     offerHandoff: own && transferable,
     reviewHandoff:
       user.admin &&
@@ -112,13 +123,14 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
     minutes: policy.minutes,
     myBooking: reservation
       ? {
+          id: reservation.id,
           name: reservation.name,
           adults: reservation.adults,
           children: reservation.children,
           stage: reservation.task?.stage || 'pending',
         }
       : null,
-    myParticipation: mine ? { status: mine.status, checkedAt: mine.checkedAt } : null,
+    myParticipation: mine ? { id: mine.id, status: mine.status, checkedAt: mine.checkedAt } : null,
     staffVisible,
     showRoster,
   }
@@ -143,6 +155,28 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
     if (!['scheduled', 'open', 'full', 'closed'].includes(status.opening)) status.opening = 'paused'
   }
   if (brief) return card(dto, shift.participants)
+  if (can.confirm) dto.openingVersion = shift.openingVersion || 0
+  if (can.review || can.resubmit) dto.reviewVersion = reviewVersion(event)
+  if (can.review) {
+    const blocked = approvalBlock(state, event, now)
+    can.approve = !blocked
+    if (blocked) dto.approvalBlocked = blocked.message
+  }
+  if (own || user.admin || can.review) {
+    if (event.approval?.reason === 'required' || event.lastReview || event.returnedSubmissions)
+      dto.submission = summary(state, event)
+    const owner = personFor(state, event.ownerId, now)
+    if (r.transferable(event)) {
+      if (!r.canLead(event, owner)) {
+        if (!dto.approvalBlocked)
+          dto.leadWarning = '负责人暂不符合岗位要求，请安排续任、恢复资质或移交。'
+      } else {
+        const limit = leadLimit(state, owner, event.approval?.initiator || 'owner')
+        if (own) dto.leadLimit = limit
+        dto.leadWarning = coverageWarning(limit, r.endTime(event), own)
+      }
+    }
+  }
   if ((own || user.admin || can.review) && event.approval) {
     const a = event.approval
     dto.approvalReason = ['admin_exempt', 'position_exempt'].includes(a.reason)
@@ -150,10 +184,7 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
       : a.reason === 'no_review'
         ? '发起时无需审批'
         : '由其他「' + a.reviewerName + '」复核'
-    if (
-      stage === 'pending' &&
-      !possibleReviewer(state, ctx, a.reviewer, [event.ownerId, event.creatorId])
-    )
+    if (stage === 'pending' && !possibleReviewer(state, ctx, a.reviewer, excludedReviewers(event)))
       dto.approvalReason += ' · 暂无合格复核人，请联系组织负责人'
   }
   if (can.share) dto.shareToken = shift.invite
@@ -173,6 +204,7 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
       .filter((b) => b.status === 'confirmed')
       .map((b) => ({
         id: b.id,
+        receiptVersion: b.receiptVersion || 0,
         parties: b.parties || service.parties({}, b.name),
         task: b.task || service.newTask(),
         name: b.name,
@@ -184,7 +216,12 @@ function projectEvent(state, ctx, event, user, token, brief = false) {
     const { name, kind, detail } = handoffRow(state, event.lastTakeover)
     dto.lastTakeover = { ...event.lastTakeover, summary: [kind, name, detail].join(' · ') }
   }
+  if (user.admin && event.endedHandoffs?.length) {
+    const { name, detail } = handoffRow(state, event.endedHandoffs[event.endedHandoffs.length - 1])
+    dto.lastEndedHandoff = name + ' · ' + detail
+  }
   if (can.takeover || can.offerHandoff) {
+    dto.proposalVersion = proposalVersion(event)
     dto.ownerId = event.ownerId
     dto.ownerVersion = event.lastTakeover?.revision || 0
     dto.successors = state.members
@@ -226,6 +263,7 @@ function messageInfo({ id, at, title, body, read, eventId }) {
 function project(state, ctx, token, activeOnly = false, screen = undefined) {
   checkContext(state, ctx)
   const user = userFor(state, ctx)
+  const recovery = canRecover(user, ctx)
   const result = {
     me: user,
     activeOnly,
@@ -249,7 +287,7 @@ function project(state, ctx, token, activeOnly = false, screen = undefined) {
     user.admin ||
     user.superAdmin ||
     (!state.organization && ctx.bootstrap === user.id) ||
-    ctx.recovery?.to === user.id
+    recovery
   ) {
     Object.assign(result, {
       ...(state.organization ? { opsVersion: state.organization.version } : {}),
@@ -258,7 +296,7 @@ function project(state, ctx, token, activeOnly = false, screen = undefined) {
         state.organization?.offer?.to === user.id && state.organization.offer.expires > ctx.now,
       canInitialize: !state.organization && ctx.bootstrap === user.id,
       canRegister: user.superAdmin && state.organization?.founderPending,
-      canRecover: ctx.recovery?.to === user.id,
+      canRecover: recovery,
     })
   }
   if (result.canCreate && (!screen || screen.kind === 'compose'))

@@ -12,6 +12,7 @@ const {
   clipboard,
   confirm,
 } = require('./base')
+const { needsOpsVersion } = require('../core/operations')
 const { localSession } = require('../demo/local')
 const { present, palette } = require('../client/present')
 const { detail, schedule } = require('./events')
@@ -175,8 +176,7 @@ function render(scroll = false) {
 function run(type, fields = {}, message = '已完成') {
   try {
     const cmd = { type, ...fields }
-    if (view.opsVersion && ['member', 'create', 'review', 'takeover', 'reviewHandoff'].includes(type))
-      cmd.opsVersion = view.opsVersion
+    if (view.opsVersion && needsOpsVersion(type)) cmd.opsVersion = view.opsVersion
     if (!['apply', 'member', 'read', 'create', 'report'].includes(type)) cmd.eventId = selected
     if (cmd.eventId && current?.own && type !== 'projectExport') cmd.ownerVersion = current.ownerVersion
     const reply = session.call(cmd)
@@ -266,7 +266,15 @@ const archives = require('./archives').archiveActions(session, render)
 function perform(action, id) {
   if (action.startsWith('archive-')) return archives(action, id)
   const e = current
-  const send = (type, fields = {}, message) => run(type, fields, message)
+  const shown = view
+  const send = (type, fields = {}, message) => {
+    if (shown !== view || e !== current) return error('页面已变化，请重新核对')
+    return run(
+      type,
+      { ...require('../client/submission').references(e, type, fields), ...fields },
+      message,
+    )
+  }
   const participant = () => e.roster.find((p) => p.userId === id)
   switch (action) {
     case 'tab':

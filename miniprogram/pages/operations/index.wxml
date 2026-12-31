@@ -32,6 +32,7 @@
       <view class="warning">仅在原管理人失联并已完成线下授权核对时接管。恢复会结束原任的管理权限。</view>
       <button class="negative" bindtap="transfer" data-type="opsRecover" disabled="{{busy}}">核对应急授权</button>
     </view>
+    <view class="warning" wx:if="{{org.expiredOffer}}">超级管理员移交 #{{org.expiredOffer}} 已过期，管理权未变。下次办理组织事务时将记录过期结果并通知双方。</view>
     <view class="panel" wx:if="{{org.offer}}">
       <view class="title">超级管理员移交</view>
       <view class="strong space">{{org.offer.fromName}} → {{org.offer.toName}}</view>
@@ -130,7 +131,7 @@
         <view class="title">{{item.title}}</view>
         <view class="sub gap">{{item.positionName}} · {{item.name}} · {{item.statusLabel}}</view>
         <view class="tiny">{{item.time}} 分派</view>
-        <view class="warning" wx:if="{{item.unavailable}}">该任职已失效，请联系协调人处理。</view>
+        <view class="warning" wx:if="{{item.unavailable}}">{{item.status==='submitted'?'原任职已失效，已提交的成果仍可独立核定。':'原任职已失效，请联系协调人核对资质或重新分派。'}}</view>
         <view class="sub gap" wx:if="{{item.feedback}}">退回原因 · {{item.feedback}}</view>
         <view class="sub gap" wx:if="{{item.status==='submitted'}}">{{item.outcome}} · {{item.minutes}} 分钟</view>
         <view class="actions" wx:if="{{item.mine && !item.unavailable && item.status!=='submitted'}}">
@@ -155,6 +156,9 @@
         <view class="sub gap">{{item.time}}</view>
         <view class="tiny account">操作人 {{item.actor}}</view>
         <view class="tiny account">对象 {{item.target}}</view>
+        <view class="strong gap" wx:if="{{item.succession}}">{{item.succession}}</view>
+        <view class="tiny account" wx:if="{{item.parties}}">{{item.parties}}</view>
+        <view class="sub gap" wx:if="{{item.acknowledged}}">已另行确认 {{item.acknowledged}} 项规则变化</view>
         <view class="code">变更前 {{item.before}}</view>
         <view class="code">变更后 {{item.after}}</view>
       </view>
@@ -238,6 +242,14 @@
       <view class="panel space" wx:if="{{preview}}">
         <view class="title">核对本次变更</view>
         <view class="sub gap" wx:for="{{preview.changes}}" wx:key="*this">{{item}}</view>
+        <view class="space" wx:for="{{preview.comparisons}}" wx:key="id">
+          <view class="strong">{{item.title}}</view>
+          <view class="sub gap">现行规则　{{item.previous}}</view>
+          <view class="sub gap">模板声明　{{item.declared}}</view>
+          <view class="sub gap">团队默认　{{item.teamDefault}}</view>
+          <view class="gap">拟生效　{{item.proposed}}</view>
+        </view>
+        <view class="warning" wx:for="{{preview.risks}}" wx:key="*this">{{item}}</view>
         <view class="warning" wx:for="{{preview.warnings}}" wx:key="*this">{{item}}</view>
         <view class="warning">任职暂停 {{preview.paused}} · 恢复 {{preview.restored}} · 有效业务管理员 {{preview.admins}}</view>
         <view class="sub gap" wx:if="{{!preview.admins}}">将无人能办理日常管理。建议先安排符合新要求的管理员。</view>

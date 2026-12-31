@@ -98,4 +98,13 @@ function connect(site, cloud = wx.cloud) {
     },
   }
 }
-module.exports = { organization: require('./organization'), connect, present, palette, createForm }
+module.exports = {
+  needsOpsVersion: require('../core/operations').needsOpsVersion,
+  ...require('./submission'),
+  formWarning: require('../core/coverage').formWarning,
+  organization: require('./organization'),
+  connect,
+  present,
+  palette,
+  createForm,
+}

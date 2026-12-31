@@ -68,7 +68,10 @@ Page({
     this.setData({ log: { ...reply.log, entries: ui.logEntries(reply.log) } })
   },
   async commit(cmd, title, message, button = '确认', version = this.data.org.version) {
+    const preview = this.data.preview
     if (this.sending || !(await ask(title, message, button))) return
+    if (cmd.type === 'opsPolicy' && (!preview || this.data.preview !== preview))
+      return app.error(this, '草案已变化，请重新预览')
     // An old dialog must never inherit a newer version after a refresh.
     if (this.data.org?.version !== version) return app.error(this, '信息已变化，请重新核对')
     const result = await app.run(this, { ...cmd, opsVersion: version, confirmed: true }, '已处理')
@@ -139,6 +142,7 @@ Page({
         type: action,
         position: id,
         userId,
+        ...(withdraw ? { applicationId: p.applicationId } : {}),
         ...(!withdraw && !assign && p.renew ? { renew: true } : {}),
       },
       withdraw
@@ -168,9 +172,22 @@ Page({
     const { index, accept } = event.currentTarget.dataset
     const a = this.data.org.applications.rows[index]
     return this.commit(
-      { type: 'opsDecide', userId: a.userId, position: a.position, accept: accept === 'yes' },
+      {
+        type: 'opsDecide',
+        userId: a.userId,
+        position: a.position,
+        applicationId: a.id ?? 0,
+        accept: accept === 'yes',
+      },
       accept === 'yes' ? '通过任职申请' : '退回任职申请',
-      a.positionName + ' · ' + a.name + '\n' + a.userId,
+      a.positionName +
+        ' · ' +
+        a.name +
+        '\n' +
+        a.userId +
+        '\n' +
+        a.at +
+        (a.renew ? ' 续任' : ' 申请任职'),
     )
   },
   renew(event) {

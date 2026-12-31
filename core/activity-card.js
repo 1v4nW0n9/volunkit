@@ -17,6 +17,7 @@ function needsAction(e, hasPending) {
     e.can.reviewHandoff ||
     e.can.confirm ||
     e.can.review ||
+    e.can.needsOwner ||
     e.can.resubmit ||
     e.can.checkin ||
     hasPending ||
@@ -45,7 +46,7 @@ function card(e, participants) {
     interrupted,
     urgent,
     own,
-    status: { live, opening, recruiting },
+    status: { live, opening, recruiting, ...(e.status.paused ? { paused: true } : {}) },
     can: { confirm: e.can.confirm },
     myBooking: !!e.myBooking,
     myParticipation: e.myParticipation ? { status: e.myParticipation.status } : null,

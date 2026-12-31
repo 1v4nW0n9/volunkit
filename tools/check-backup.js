@@ -30,6 +30,90 @@ function documents(text) {
   }
   return docs
 }
+// Before journal v1 some automatic terminations were implicit. Read those
+// rows without inventing a reason, then require a complete chain on new rows.
+function checkSuccession(tracker, e, steward) {
+  function check(condition) {
+    ensure(condition, 'BACKUP', '管理移交申请、办理结果或参与人不符')
+  }
+  const pending = tracker.offer
+  if (e.journalVersion === undefined) {
+    check(!tracker.strict)
+    if (e.type === 'opsOffer') tracker.offer = e.after
+    else if (
+      ['opsAccept', 'opsCancel', 'opsRecover'].includes(e.type) ||
+      (e.type === 'member' && e.target === pending?.to && e.after?.status !== 'active') ||
+      (e.type === 'opsRevoke' && e.before?.offer)
+    )
+      tracker.offer = null
+    return
+  }
+  check(e.journalVersion === 1)
+  tracker.strict = true
+  let reason
+  if (pending) {
+    if (pending.expires <= e.at) reason = 'expired'
+    else if (e.type === 'opsCancel') reason = 'cancelled'
+    else if (e.type === 'opsAccept') reason = 'accepted'
+    else if (e.type === 'opsRecover') reason = 'recovery'
+    else if (e.type === 'member' && e.target === pending.to && e.after?.status === 'suspended')
+      reason = 'member_suspended'
+    else if (
+      e.type === 'opsRevoke' &&
+      e.target === pending.to &&
+      (e.before?.term || e.before)?.position === 'admin'
+    )
+      reason = 'admin_revoked'
+  }
+  if (reason) {
+    const status = reason === 'expired' || reason === 'accepted' ? reason : 'cancelled'
+    const result = { id: pending.id, result: status, reason }
+    check(
+      pending.from === steward &&
+        canonical(e.succession) === canonical({ offer: pending, endedOffer: result }),
+    )
+    if (
+      (e.type === 'member' && e.target === pending.to && e.after?.status === 'suspended') ||
+      (e.type === 'opsRevoke' &&
+        e.target === pending.to &&
+        (e.before?.term || e.before)?.position === 'admin')
+    )
+      check(
+        canonical(e.before?.offer) === canonical(pending) &&
+          e.after?.offer === null &&
+          canonical(e.after.endedOffer) === canonical(result),
+      )
+    tracker.offer = null
+  } else check(!e.succession)
+  if (e.type === 'opsAccept')
+    check(
+      reason === 'accepted' &&
+        e.actor === pending.to &&
+        canonical(e.before?.offer) === canonical(pending),
+    )
+  if (e.type === 'opsCancel')
+    check(
+      reason === 'cancelled' &&
+        e.actor === steward &&
+        e.target === pending.to &&
+        canonical(e.before) === canonical(pending),
+    )
+  if (e.type === 'opsOffer') {
+    const next = e.after
+    check(
+      !tracker.offer &&
+        e.actor === steward &&
+        next?.from === steward &&
+        next.to === e.target &&
+        next.to !== steward &&
+        next.id === e.index &&
+        next.at === e.at &&
+        next.expires === e.at + 86400000 &&
+        canonical(e.before) === canonical(pending),
+    )
+    tracker.offer = next
+  }
+}
 // Rebuild the succession, current policy and operating credits from the
 // independently stored history. A syntactically valid but mixed export (for
 // example, yesterday's deployment with today's rows) is not restorable.
@@ -41,6 +125,7 @@ function verifyOperations(docs, read, stored, appId) {
     return credits
   }
   ensure(validLeadership(org) && org.sequence < docs.size, 'BACKUP', '管理任职或组织版本异常')
+  const tracker = { strict: false, offer: null }
   let steward,
     policy,
     policyVersion = 0
@@ -60,6 +145,7 @@ function verifyOperations(docs, read, stored, appId) {
       'BACKUP',
       '组织变更记录不完整',
     )
+    checkSuccession(tracker, e, steward)
     if (i === 1) {
       ensure(e.type === 'opsInitialize' && e.actor === e.after.steward, 'BACKUP', '缺少组织初始化记录')
       steward = e.after.steward
@@ -96,7 +182,8 @@ function verifyOperations(docs, read, stored, appId) {
     read.add(id)
   }
   ensure(
-    steward === org.steward &&
+    (!tracker.strict || canonical(org.offer) === canonical(tracker.offer)) &&
+      steward === org.steward &&
       policyVersion === org.policyVersion &&
       canonical(policy) === canonical(org.policy),
     'BACKUP',
@@ -109,6 +196,10 @@ function verifyOperations(docs, read, stored, appId) {
       a.userId &&
         org.policy.positions.some((p) => p.id === a.position) &&
         !terms.has(key) &&
+        (a.appointmentId === undefined ||
+          (Number.isSafeInteger(a.appointmentId) &&
+            a.appointmentId >= 0 &&
+            a.appointmentId <= org.version)) &&
         Number.isSafeInteger(a.since) &&
         (a.until === null || (Number.isSafeInteger(a.until) && a.until > a.since)),
       'BACKUP',

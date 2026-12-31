@@ -71,6 +71,7 @@ function problem(person, p, term, now) {
     person.status !== 'active' &&
     !(
       p.id === 'admin' &&
+      ['visitor', 'applying'].includes(person.status) &&
       (term?.source === 'legacy' || term?.source === 'steward') &&
       !p.requires.length
     )
@@ -99,6 +100,9 @@ function personFor(state, id, now, legacyAdmin = false) {
     superAdmin: org.steward === id,
   }
 }
+function canRecover(person, ctx) {
+  return ctx.recovery?.to === person.id && !['suspended', 'declined'].includes(person.status)
+}
 function actorFor(state, ctx) {
   checkTeam(state, ctx)
   return personFor(state, ctx.actorId, ctx.now, ctx.admin)
@@ -118,11 +122,36 @@ function canLead(event, person) {
     holds(person, event.approval?.initiator || 'owner')
   )
 }
+// Export only the first deadline to the current post holder, never a list
+// of their professional qualifications in the public activity view.
+function leadLimit(state, person, id) {
+  const org = state.organization
+  if (!org) return null
+  const term = org.appointments.find((a) => a.userId === person.id && a.position === id)
+  const role = post(org.policy, id)
+  if (!term || !role) return null
+  let limit = term.until === null ? null : { at: term.until, term: true }
+  for (const key of role.requires) {
+    const expiry = person.qualifications[key]
+    if (Number.isSafeInteger(expiry) && (!limit || expiry < limit.at))
+      limit = { at: expiry, term: false }
+  }
+  return limit
+}
+function excludedReviewers(event) {
+  const ids = [event.ownerId, event.creatorId, event.approval?.by, event.submittedBy]
+  if (!event.creatorId && !event.approval?.by)
+    ids.push(event.handoffs?.[0]?.from || event.lastTakeover?.from)
+  if (!event.submittedBy && event.lastReview?.accepted === false) {
+    for (const move of event.handoffs || []) ids.push(move.from, move.to)
+    if (event.lastTakeover) ids.push(event.lastTakeover.from, event.lastTakeover.to)
+  }
+  return ids.filter(Boolean)
+}
 function canReview(event, person) {
   return (
     event.stage === 'pending' &&
-    event.ownerId !== person.id &&
-    event.creatorId !== person.id &&
+    !excludedReviewers(event).includes(person.id) &&
     holds(person, event.approval?.reviewer || 'admin')
   )
 }
@@ -181,7 +210,15 @@ function preview(state, ctx, person, t) {
         : d.reason !== 'no_review'
           ? '以「' + d.exemptName + '」身份免审，仅发布内部招募'
           : '无需审批，仅发布内部招募'
-  return { id: t.id, version: t.version, allowed: d.allowed, pending: d.pending, mode: d.mode, message }
+  return {
+    id: t.id,
+    version: t.version,
+    allowed: d.allowed,
+    pending: d.pending,
+    mode: d.mode,
+    message,
+    ...(d.allowed ? { leadLimit: leadLimit(state, person, d.initiator) } : {}),
+  }
 }
 module.exports = {
   DAY,
@@ -192,9 +229,12 @@ module.exports = {
   problem,
   personFor,
   actorFor,
+  canRecover,
   holds,
   hasPermission,
   canLead,
+  excludedReviewers,
+  leadLimit,
   canReview,
   decision,
   possibleReviewer,

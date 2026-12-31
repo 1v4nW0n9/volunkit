@@ -1,8 +1,9 @@
 const { ensure, integer, localTime } = require('../validate')
-const { DAY, problem, memberOf, actorFor, hasPermission, holds, personFor } = require('./authority')
+const { DAY, problem, memberOf, actorFor, hasPermission, personFor, canRecover } = require('./authority')
 const { activeTerm, renewable, canStaff, occupancy, current } = require('./appointments')
 const { editingPolicy, post } = require('./policy')
 const { requireSteward } = require('./governance')
+const { assigned } = require('./duties')
 const PAGE = 12
 const LOG_PAGE = 3
 
@@ -42,7 +43,7 @@ function project(state, ctx, cmd) {
   const manager = me.superAdmin
   const coordinate = hasPermission(org, me, 'coordinate')
   const isMember = me.status === 'active'
-  const recovery = ctx.recovery?.to === me.id
+  const recovery = canRecover(me, ctx)
   ensure(manager || isMember || me.admin || recovery, 'FORBIDDEN', '仅在册成员和管理人员可查看组织运营')
   const offer = org.offer
   const visible = offer && offer.expires > ctx.now && [offer.from, offer.to].includes(me.id)
@@ -54,7 +55,7 @@ function project(state, ctx, cmd) {
     const reserved = occupancy(org, p, ctx.now)
     const approval = p.approver === 'steward' ? '超级管理员' : post(org.policy, p.approver).name
     const self = p.route === 'claim' && !me.admin && !me.superAdmin
-    const pending = org.applications.some((a) => a.position === p.id && a.userId === me.id)
+    const pending = org.applications.find((a) => a.position === p.id && a.userId === me.id)
     const renew = !!renewable(held, ctx.now)
     const canApply =
       p.route !== 'assign' &&
@@ -88,7 +89,8 @@ function project(state, ctx, cmd) {
       canApply,
       renew,
       self,
-      pending,
+      pending: !!pending,
+      ...(pending ? { applicationId: pending.id ?? 0 } : {}),
       unavailable: !self && !hasReviewer && canApply,
       mine: held ? reason || '在任' : pending ? '申请中' : problem(me, p, null, ctx.now),
       expires: held?.until ? localTime(held.until) : '',
@@ -122,6 +124,7 @@ function project(state, ctx, cmd) {
             ) || policy.templates.length !== org.policy.templates.length,
         }
       : {}),
+    ...(offer && !visible && [offer.from, offer.to].includes(me.id) ? { expiredOffer: offer.id } : {}),
     offer: visible
       ? {
           ...offer,
@@ -137,7 +140,13 @@ function project(state, ctx, cmd) {
         name: display(a.userId),
         positionName: p.name,
         at: localTime(a.at),
-        problem: problem(memberOf(state, a.userId), p, null, ctx.now),
+        problem:
+          a.renew && !renewable(current(org, a.userId, p.id), ctx.now)
+            ? '原任期已满，请退回后重新申请'
+            : problem(memberOf(state, a.userId), p, null, ctx.now) ||
+              (!a.renew && p.maximum !== null && occupancy(org, p, ctx.now) >= p.maximum
+                ? '在任名额已满'
+                : ''),
       }
     }),
     terms: section(terms, cmd.terms, (a) => {
@@ -162,10 +171,10 @@ function project(state, ctx, cmd) {
     }),
     tasks: section(tasks, cmd.tasks, (t) => ({
       ...t,
-      positionName: post(org.policy, t.position).name,
+      positionName: t.positionName || post(org.policy, t.position).name,
       name: display(t.userId),
       mine: t.userId === me.id,
-      unavailable: !holds(personFor(state, t.userId, ctx.now), t.position),
+      unavailable: !assigned(state, t, personFor(state, t.userId, ctx.now)),
     })),
   }
 }

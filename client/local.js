@@ -9,4 +9,13 @@ function connect(site) {
   return { ...session, call: async (input) => session.call(input) }
 }
 
-module.exports = { organization: require('./organization'), connect, present, palette, createForm }
+module.exports = {
+  needsOpsVersion: require('../core/operations').needsOpsVersion,
+  ...require('./submission'),
+  formWarning: require('../core/coverage').formWarning,
+  organization: require('./organization'),
+  connect,
+  present,
+  palette,
+  createForm,
+}

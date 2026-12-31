@@ -1,4 +1,5 @@
 const { pageBase, ask } = require('../../ui')
+const { qualificationDeadline } = require('../../client')
 const { changeManager } = require('../../management')
 const app = getApp()
 
@@ -81,7 +82,7 @@ Page({
       return
     const qualifications = {}
     for (const cert of certs.filter((c) => c.checked)) {
-      qualifications[cert.key] = cert.date ? Date.parse(cert.date + 'T23:59:59+08:00') : null
+      qualifications[cert.key] = qualificationDeadline(selected.qualifications[cert.key], cert.date)
     }
     await app.run(
       this,

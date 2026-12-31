@@ -14,13 +14,18 @@
     <view class="muted">{{event.location}}</view>
     <view class="copy space" wx:if="{{event.note}}">{{event.note}}</view>
     <view class="sub gap" wx:if="{{event.approvalReason}}">内部发布 · {{event.approvalReason}}</view>
+    <view wx:if="{{event.submission}}" class="sub gap"><text wx:if="{{event.submission.round}}">第 {{event.submission.round}} 轮 · </text>{{event.submission.by}} <text wx:if="{{event.submission.time}}">{{event.submission.time}} 提交</text> {{event.submission.decision}}</view>
+    <view wx:for="{{event.submission.earlier}}" wx:key="index" class="sub gap">曾退回 · {{item.start}} {{item.title}} · {{item.location}} · {{item.feedback}}</view>
+    <view class="warning" wx:if="{{event.approvalBlocked || event.leadWarning}}">{{event.approvalBlocked || event.leadWarning}}</view>
+    <view class="warning" wx:elif="{{event.status.paused}}">暂缓新增报名与预约，原有记录保留。</view>
     <view class="warning" wx:if="{{event.feedback}}">{{event.feedback}}</view>
     <view wx:if="{{event.paperRoster}}" class="sub gap">纸质接续 · {{event.paperRoster.at}} · {{event.paperRoster.reason}}</view>
     <view wx:if="{{event.paperStart}}" class="sub gap">实际开场 {{event.began}} · 补录于 {{event.paperStart.at}} · {{event.paperStart.reason}}</view>
     <view wx:if="{{event.delayedTo}}" class="warning">延至 {{event.delayedTo}} 开场，结束时间不变</view>
-    <view class="panel space" wx:if="{{event.can.takeover || event.can.offerHandoff || event.lastTakeover}}">
+    <view class="panel space" wx:if="{{event.can.takeover || event.can.offerHandoff || event.lastTakeover || event.lastEndedHandoff}}">
       <view class="title">负责人移交</view>
       <view class="sub gap" wx:if="{{event.lastTakeover}}">最近移交 · {{event.lastTakeover.summary}}</view>
+      <view class="sub gap" wx:if="{{event.lastEndedHandoff}}">最近中止的申请 · {{event.lastEndedHandoff}}</view>
       <view wx:if="{{event.handoff}}" class="sub gap">待审批 · {{event.ownerName}} → {{event.handoff.name}} · {{event.handoff.reason}}</view>
       <view wx:if="{{event.can.reviewHandoff}}" class="actions">
         <button class="soft small" bindtap="reviewHandoff" data-accept="no">退回申请</button>
@@ -33,7 +38,7 @@
       </block>
     </view>
     <view wx:if="{{event.can.review}}" class="actions">
-      <button class="btn" bindtap="review" data-result="yes">通过并发布</button>
+      <button wx:if="{{event.can.approve}}" class="btn" bindtap="review" data-result="yes">通过并发布</button>
       <button class="soft" bindtap="review" data-result="no">退回修改</button>
     </view>
     <button wx:if="{{event.can.resubmit}}" class="btn space" bindtap="edit">修改并重新提交</button>

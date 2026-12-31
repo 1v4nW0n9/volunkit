@@ -3,7 +3,7 @@
 const { ensure, RuleError } = require('./validate')
 const { capacity, partySize, inWindow } = require('./service')
 
-const { memberOf, canLead, canReview } = require('./organization/authority')
+const { memberOf, canLead, canReview, personFor } = require('./organization/authority')
 
 function hasRole(person, role) {
   return person.status === 'active' && person.roles.includes(role)
@@ -113,15 +113,21 @@ function accepting(event, now) {
   return event.stage === 'published' && inWindow(now, null, event.startsAt)
 }
 
+function leadActive(state, event, now) {
+  return canLead(event, personFor(state, event.ownerId, now))
+}
 function status(state, event, now) {
   const staff = staffing(state, event)
   const audience = occupancy(event)
-  const live = accepting(event, now)
+  const acceptingNow = accepting(event, now)
+  const stopped = acceptingNow && !leadActive(state, event, now)
+  const live = acceptingNow && !stopped
   const shift = event.shift
   const next = event.rules.opening.approvals[shift.confirmations.length]
   let opening = 'none'
   if (audience) {
-    if (!live) opening = 'closed'
+    if (stopped) opening = 'paused'
+    else if (!live) opening = 'closed'
     else if (staff.missing > 0) opening = shift.paused ? 'paused' : 'staffing'
     else if (next) opening = next
     else if (
@@ -138,11 +144,12 @@ function status(state, event, now) {
       : staff.missing && shift.paused
         ? 'urgent'
         : 'open'
-  return { staff, audience, opening, recruiting, live }
+  return { staff, audience, opening, recruiting, live, ...(stopped ? { paused: true } : {}) }
 }
 
 function checkStaff(state, event, person, now, manual = false) {
   ensure(accepting(event, now), 'CLOSED', '本场未开放招募或已截止')
+  ensure(leadActive(state, event, now), 'CLOSED', '本场暂缓新增报名，请联系组织负责人')
   const reason = eligibility(event, person)
   ensure(!reason, 'INELIGIBLE', reason)
   ensure(!participant(event, person.id), 'DUPLICATE', '已提交过本场报名')
@@ -289,6 +296,7 @@ function reasonFor(check) {
 module.exports = {
   memberOf,
   canLead,
+  leadActive,
   canReview,
   hasRole,
   participant,
